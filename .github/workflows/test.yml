@@ -1,0 +1,25 @@
+name: AgentTrust tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m unittest discover -s tests -v
+      - name: Verify allowed and denied CLI actions
+        shell: bash
+        run: |
+          python agenttrust.py check --mandate examples/development-mandate.json --agent my-coding-agent --action github.pr.create --resource cloudsec-builders/demo
+          if python agenttrust.py check --mandate examples/development-mandate.json --agent my-coding-agent --action aws.ec2.terminate --resource arn:aws:ec2:eu-west-1:111122223333:instance/i-example; then
+            echo "Denied action was incorrectly allowed"; exit 1
+          fi

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "mandate_id": "demo-dev-2026-12",
+  "agent_id": "my-coding-agent",
+  "expires_at": "2099-12-31T23:59:59Z",
+  "rules": [
+    {"action": "github.pr.create", "resource": "cloudsec-builders/demo", "effect": "allow"},
+    {"action": "aws.ec2.describe", "resource": "arn:aws:ec2:eu-west-1:111122223333:instance/i-example", "effect": "allow"},
+    {"action": "aws.ec2.terminate", "resource": "arn:aws:ec2:eu-west-1:111122223333:instance/i-example", "effect": "deny"}
+  ]
+}
