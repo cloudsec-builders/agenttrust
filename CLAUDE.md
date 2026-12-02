@@ -1,0 +1,41 @@
+# CLAUDE.md — working on AgentTrust
+
+AgentTrust is a security product: a local MCP proxy that enforces signed, time-boxed, revocable
+mandates on AI agent tool calls. Correctness of *denials* matters more than features.
+
+## Commands
+
+```bash
+pip install -e ".[dev,interop]"
+pytest                                   # ~20 s; spawns real stdio processes
+ruff check src tests && ruff format src tests
+agenttrust demo run                      # end-to-end check, ~4 s
+```
+
+## Layout
+
+- `src/agenttrust/policy.py`: pure decision function. No I/O. Every new rule feature needs
+  negative tests in `tests/test_policy.py`.
+- `src/agenttrust/service.py`: `Authorizer`. The only place that turns errors into denials.
+- `src/agenttrust/mcp/proxy.py`: the enforcement boundary. Protocol changes need tests in
+  `tests/test_proxy.py` (real processes) and, if lifecycle-related, `tests/test_sdk_interop.py`.
+- `src/agenttrust/legacy.py`: frozen version 1 behavior. Do not change it.
+- `docs/THREAT_MODEL.md`: update it whenever a guarantee or limitation changes.
+  `tests/test_bypass_limitations.py` pins the documented limitations.
+
+## Invariants (do not break)
+
+1. Fail closed: any exception, unreadable state or unwritable log means deny. Never forward a
+   `tools/call` that was not explicitly allowed.
+2. Identity and server binding come from the `serve` command line, never from MCP messages.
+3. The forwarded message is the exact object that was evaluated (no re-parsing downstream).
+4. Allow matching is strict, deny matching is loose.
+5. No LLM call, network call or telemetry in the decision path. No new runtime dependencies without
+   a strong reason. Crypto only through `cryptography`.
+6. Never log raw tool arguments or credentials.
+7. Never use real credentials or real cloud resources in tests or examples.
+
+## Conventions
+
+- Python 3.11+, stdlib first. Line length 120, ruff rules in `pyproject.toml`.
+- Public behavior changes go in `CHANGELOG.md`. Breaking changes are called out explicitly.

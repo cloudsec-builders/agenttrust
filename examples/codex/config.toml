@@ -1,0 +1,6 @@
+# ~/.codex/config.toml (or .codex/config.toml in a trusted project).
+# Replace the interpreter path with the one printed by
+# `agenttrust mcp-config --client codex --server demo-fs --agent codex`.
+[mcp_servers.agenttrust-demo]
+command = "/path/to/venv/bin/python"
+args = ["-m", "agenttrust", "serve", "--server", "demo-fs", "--agent", "codex"]

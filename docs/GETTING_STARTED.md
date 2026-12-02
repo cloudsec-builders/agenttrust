@@ -1,0 +1,114 @@
+# Getting started
+
+## 1. Install
+
+Python 3.11 or newer.
+
+```bash
+git clone https://github.com/cloudsec-builders/agenttrust.git
+cd agenttrust
+python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install .                                            # Intel Mac: pip install --only-binary cryptography .
+agenttrust --version
+```
+
+AgentTrust is not published on PyPI yet. Install from the repository.
+
+## 2. Run the demo (about 10 seconds)
+
+```bash
+agenttrust demo run
+```
+
+It uses a temporary AgentTrust home and a synthetic workspace, and deletes both at the end. Use
+`--keep` to inspect them afterwards.
+
+## 3. Initialize your own home
+
+```bash
+agenttrust init
+```
+
+This creates `~/.agenttrust` (or `$AGENTTRUST_HOME`, or `--home DIR`) with permissions 0700:
+
+| Path | Content |
+|---|---|
+| `config.toml` | issuing principal, downstream server profiles |
+| `keys/issuer_ed25519.key` | issuer private key (0600, unencrypted) |
+| `trusted_keys/*.pub` | public keys whose mandates the proxy accepts |
+| `mandates/*.json` | issued mandates |
+| `revocations.json` | revoked mandate ids |
+| `audit/decisions.jsonl` | decision log |
+
+**Keep this directory away from agents.** See [THREAT_MODEL.md](THREAT_MODEL.md).
+
+## 4. Register the MCP server you want to protect
+
+```bash
+# the synthetic demo server
+agenttrust demo setup --workspace ~/agenttrust-demo-workspace
+
+# or any stdio MCP server
+agenttrust server add NAME [--env KEY=VALUE ...] [--inherit-env] [--cwd DIR] -- COMMAND ARGS...
+```
+
+The downstream process receives a minimal environment (`PATH`, `HOME`, locale, temp directory)
+plus the `--env` values. `--inherit-env` passes everything instead.
+
+## 5. Write a policy and issue a mandate
+
+```bash
+agenttrust policy example --server NAME --agent claude-code > policy.json
+$EDITOR policy.json                 # see POLICY_REFERENCE.md
+agenttrust policy validate policy.json
+agenttrust mandate issue policy.json --ttl 2h
+agenttrust mandate list
+agenttrust mandate inspect <mandate-id>
+```
+
+Check a single call without an agent:
+
+```bash
+agenttrust check --mandate <id> --agent claude-code --server NAME \
+  --tool read_file --arguments '{"path": "README.md"}'
+echo $?    # 0 allow, 3 deny, 2 invalid input
+```
+
+## 6. Connect an agent
+
+```bash
+agenttrust mcp-config --client claude-code --server NAME --agent claude-code
+agenttrust mcp-config --client codex --server NAME --agent codex
+```
+
+These commands only print configuration. Details: [CLAUDE_CODE.md](CLAUDE_CODE.md),
+[CODEX.md](CODEX.md), [MCP_INTEGRATION.md](MCP_INTEGRATION.md).
+
+Without `--mandate`, the proxy uses the newest active mandate for that agent and server when it
+starts. After issuing a new mandate, reconnect the MCP server (in Claude Code: `/mcp`).
+
+## 7. Revoke and review
+
+```bash
+agenttrust revoke <mandate-id> --reason "task done"
+agenttrust log -n 50                     # human-readable
+agenttrust log --decision deny --json    # machine-readable
+agenttrust log verify                    # check the hash chain
+```
+
+## 8. Troubleshooting
+
+```bash
+agenttrust doctor
+```
+
+`doctor` checks Python, `cryptography`, home and key permissions, config parsing, trust store,
+revocation state, the log chain, server commands, and the signature and state of every mandate.
+
+| Symptom | Cause / fix |
+|---|---|
+| MCP server shows as failed in the client | Run the `serve` command from `mcp-config` by hand. Its stderr explains: no active mandate, signature invalid, unknown server profile, agent mismatch. Check `agenttrust log` for `serve_refused`. |
+| Every call is denied with `revocation_state_unavailable` | `revocations.json` is missing or corrupt. Restore it from a backup if you can. If it is missing, `agenttrust init` recreates it and **revokes every existing mandate** (the old state is unknown), so issue fresh mandates afterwards. |
+| Every allowed call is denied with `audit_unavailable` | The decision log cannot be written or its last line is corrupt. `agenttrust log verify` shows where. |
+| `argument_not_permitted` for a call you expected to pass | Extra arguments are denied by default. Compare with `agenttrust mandate inspect`, or set `"additional_arguments": "allow"` deliberately. |
+| `pip install` tries to compile Rust | No prebuilt `cryptography` wheel for your platform. Use `pip install --only-binary cryptography .`. |
