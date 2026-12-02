@@ -1,7 +1,13 @@
-"""AgentTrust Free: local, deterministic, fail-closed mandate evaluation."""
+"""Version 1 mandate format (deprecated, kept for compatibility).
+
+Version 1 mandates are unsigned and match exact ``action``/``resource``
+strings with a caller-supplied ``agent_id``. They are evaluated by
+``agenttrust check --action ... --resource ...`` exactly as in 0.1.0.
+New integrations should use version 2 signed mandates and the MCP proxy.
+"""
+
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import json
 import os
@@ -9,10 +15,9 @@ import pathlib
 import sys
 import uuid
 
-UTC = dt.timezone.utc
+from .errors import PolicyError
 
-class PolicyError(ValueError):
-    """Malformed mandate or request."""
+UTC = dt.UTC
 
 
 def parse_time(value: str) -> dt.datetime:
@@ -51,8 +56,7 @@ def validate(mandate: dict) -> None:
             raise PolicyError("Wildcards are not supported in v0")
 
 
-def decide(mandate: dict, agent_id: str, action: str, resource: str,
-           now: dt.datetime | None = None) -> dict:
+def decide(mandate: dict, agent_id: str, action: str, resource: str, now: dt.datetime | None = None) -> dict:
     """Only exact matches allow. Explicit denies override allows."""
     validate(mandate)
     if not all(isinstance(s, str) and s.strip() for s in (agent_id, action, resource)):
@@ -64,8 +68,7 @@ def decide(mandate: dict, agent_id: str, action: str, resource: str,
         return {"decision": "deny", "reason": "expired"}
     if agent_id != mandate["agent_id"]:
         return {"decision": "deny", "reason": "agent_mismatch"}
-    matches = [r["effect"] for r in mandate["rules"]
-               if r["action"] == action and r["resource"] == resource]
+    matches = [r["effect"] for r in mandate["rules"] if r["action"] == action and r["resource"] == resource]
     if "deny" in matches:
         return {"decision": "deny", "reason": "explicit_deny"}
     if "allow" in matches:
@@ -80,46 +83,32 @@ def append_audit(path: pathlib.Path, event: dict) -> None:
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
-    try:
-        with os.fdopen(fd, "a", encoding="utf-8") as file:
-            file.write(json.dumps(event, sort_keys=True) + "\n")
-    except BaseException:
-        raise
+    with os.fdopen(fd, "a", encoding="utf-8") as file:
+        file.write(json.dumps(event, sort_keys=True) + "\n")
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="AgentTrust Free local mandate checker")
-    sub = parser.add_subparsers(dest="command", required=True)
-    check = sub.add_parser("check", help="Evaluate one proposed agent action")
-    check.add_argument("--mandate", required=True, type=pathlib.Path)
-    check.add_argument("--agent", required=True)
-    check.add_argument("--action", required=True)
-    check.add_argument("--resource", required=True)
-    check.add_argument("--audit", type=pathlib.Path,
-                       help="Optional local JSONL decision journal")
-    args = parser.parse_args(argv)
+def run_check(mandate_path: pathlib.Path, agent: str, action: str, resource: str, audit: pathlib.Path | None) -> int:
+    """Version 1 ``check`` behaviour, unchanged: exit 0 allow, 3 deny, 2 error."""
     try:
-        mandate = json.loads(args.mandate.read_text(encoding="utf-8"))
-        result = decide(mandate, args.agent, args.action, args.resource)
+        mandate = json.loads(mandate_path.read_text(encoding="utf-8"))
+        result = decide(mandate, agent, action, resource)
         event = {
             "event_id": str(uuid.uuid4()),
             "timestamp": dt.datetime.now(UTC).isoformat(),
             "mandate_id": mandate["mandate_id"],
-            "agent_id": args.agent,
-            "action": args.action,
-            "resource": args.resource,
+            "agent_id": agent,
+            "action": action,
+            "resource": resource,
             **result,
         }
-        if args.audit:
-            append_audit(args.audit, event)
+        if audit:
+            append_audit(audit, event)
         print(json.dumps(event, sort_keys=True))
         return 0 if result["decision"] == "allow" else 3
     except (OSError, ValueError, TypeError, KeyError) as exc:
         # Treat parsing/audit failure as a denied action, never an allow.
-        print(json.dumps({"decision": "deny", "reason": "invalid_input_or_audit_error",
-                          "error": str(exc)}), file=sys.stderr)
+        print(
+            json.dumps({"decision": "deny", "reason": "invalid_input_or_audit_error", "error": str(exc)}),
+            file=sys.stderr,
+        )
         return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

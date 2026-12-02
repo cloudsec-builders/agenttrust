@@ -1,0 +1,197 @@
+"""High-level operations shared by the CLI and the demo."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as dt
+import json
+import pathlib
+from typing import Any
+
+from .audit import DecisionLog
+from .canonical import strict_loads
+from .config import Home
+from .errors import AgentTrustError, PolicyError
+from .fsutil import write_private_file
+from .mandate import Mandate, build_mandate, parse_mandate
+from .revocation import RevocationStore
+from .service import load_verified_mandate
+from .signing import IssuerKey, load_trusted_keys, random_mandate_id, verify_mandate
+from .timeutil import parse_duration, utcnow
+
+DEFAULT_TTL = "1h"
+
+
+def issue_mandate(
+    home: Home,
+    policy: dict[str, Any],
+    *,
+    ttl: str = DEFAULT_TTL,
+    not_before: dt.datetime | None = None,
+    now: dt.datetime | None = None,
+    mandate_id: str | None = None,
+) -> tuple[dict[str, Any], pathlib.Path]:
+    """Validate a policy, sign it as a mandate and store it in the home."""
+    now = (now or utcnow()).replace(microsecond=0)
+    start = (not_before or now).replace(microsecond=0)
+    expires = start + parse_duration(ttl)
+    doc = build_mandate(
+        policy,
+        mandate_id=mandate_id or random_mandate_id(),
+        issuer=home.issuer_principal(),
+        issued_at=now,
+        not_before=start,
+        expires_at=expires,
+    )
+    signed = IssuerKey.load(home.private_key_path).sign(doc)
+    path = home.mandate_path(signed["mandate_id"])
+    write_private_file(path, (json.dumps(signed, indent=2, sort_keys=True) + "\n").encode("utf-8"), exclusive=True)
+    with _quiet():
+        DecisionLog(home.audit_path).append(
+            {
+                "event": "mandate_issued",
+                "mandate_id": signed["mandate_id"],
+                "agent": doc["subject"]["agent"],
+                "server": doc["server"],
+                "expires_at": doc["expires_at"],
+            }
+        )
+    return signed, path
+
+
+@dataclasses.dataclass
+class MandateStatus:
+    path: pathlib.Path
+    mandate: Mandate | None
+    signature: str  # "valid" | "invalid: ..." | "unsigned"
+    state: str  # active | expired | not_yet_valid | revoked | invalid
+    error: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        m = self.mandate
+        return {
+            "path": str(self.path),
+            "mandate_id": m.mandate_id if m else None,
+            "agent": m.agent if m else None,
+            "server": m.server if m else None,
+            "issuer": m.issuer if m else None,
+            "purpose": m.purpose if m else None,
+            "not_before": m.raw.get("not_before") if m else None,
+            "expires_at": m.raw.get("expires_at") if m else None,
+            "signature": self.signature,
+            "state": self.state,
+            "error": self.error or None,
+        }
+
+
+def mandate_status(home: Home, path: pathlib.Path, now: dt.datetime | None = None) -> MandateStatus:
+    now = now or utcnow()
+    try:
+        raw = strict_loads(path.read_bytes())
+        mandate = parse_mandate(raw)
+    except (OSError, AgentTrustError) as exc:
+        return MandateStatus(path, None, "unknown", "invalid", str(exc))
+    if raw.get("signature") is None:
+        signature = "unsigned"
+    else:
+        try:
+            signature = "valid (" + verify_mandate(raw, load_trusted_keys(home.trusted_keys_dir)) + ")"
+        except AgentTrustError as exc:
+            signature = f"INVALID: {exc}"
+    try:
+        revoked = RevocationStore(home.revocations_path).is_revoked(mandate.mandate_id)
+    except AgentTrustError as exc:
+        return MandateStatus(path, mandate, signature, "invalid", str(exc))
+    if not signature.startswith("valid"):
+        state = "invalid"
+    elif revoked:
+        state = "revoked"
+    elif now < mandate.not_before:
+        state = "not_yet_valid"
+    elif now >= mandate.expires_at:
+        state = "expired"
+    else:
+        state = "active"
+    return MandateStatus(path, mandate, signature, state)
+
+
+def revoke(home: Home, mandate_ref: str, reason: str = "") -> tuple[str, bool]:
+    """Revoke by id or file. The id does not need to exist locally (e.g. a leaked copy)."""
+    mandate_id = mandate_ref
+    candidate = pathlib.Path(mandate_ref).expanduser()
+    if candidate.suffix == ".json" and candidate.is_file():
+        mandate_id = parse_mandate(strict_loads(candidate.read_bytes())).mandate_id
+    home.mandate_path(mandate_id)  # validates the id format
+    changed = RevocationStore(home.revocations_path).revoke(mandate_id, reason=reason, by=home.issuer_principal())
+    with _quiet():
+        DecisionLog(home.audit_path).append(
+            {"event": "mandate_revoked", "mandate_id": mandate_id, "reason": reason[:200]}
+        )
+    return mandate_id, changed
+
+
+def load_for_check(home: Home, ref: str) -> Mandate:
+    return load_verified_mandate(home.resolve_mandate_file(ref), home.trusted_keys_dir)
+
+
+def example_policy(agent: str = "claude-code", server: str = "demo-fs") -> dict[str, Any]:
+    """A least-privilege policy for the synthetic demo file server."""
+    return {
+        "subject": {"agent": agent},
+        "server": server,
+        "purpose": "Demo: read the project docs and keep notes/TODO.md up to date. Nothing else.",
+        "rules": [
+            {"effect": "allow", "tool": "list_files", "description": "List the workspace root"},
+            {
+                "effect": "allow",
+                "tool": "list_files",
+                "arguments": {"path": {"path_under": "."}},
+                "description": "List any workspace directory",
+            },
+            {
+                "effect": "allow",
+                "tool": "read_file",
+                "arguments": {"path": {"path_one_of": ["README.md", "notes/TODO.md", "src/app.py"]}},
+                "description": "Read the project docs and source",
+            },
+            {
+                "effect": "allow",
+                "tool": "write_file",
+                "arguments": {"path": {"path_equals": "notes/TODO.md"}, "content": {"any": True}},
+                "description": "Only the TODO list may be modified",
+            },
+            {
+                "effect": "deny",
+                "tool": "read_file",
+                "arguments": {"path": {"path_equals": ".env.synthetic"}},
+                "description": "Secrets files are never readable",
+            },
+            {"effect": "deny", "tool": "delete_directory", "description": "Destructive operations are never delegated"},
+        ],
+    }
+
+
+def validate_policy(policy: Any) -> None:
+    """Validate a policy file by building a throwaway unsigned mandate."""
+    now = utcnow().replace(microsecond=0)
+    build_mandate(
+        policy,
+        mandate_id="validation",
+        issuer="validation",
+        issued_at=now,
+        not_before=now,
+        expires_at=now + dt.timedelta(hours=1),
+    )
+
+
+class _quiet:
+    """Informational log events must not break issuance/revocation commands."""
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        return exc_type is not None and issubclass(exc_type, AgentTrustError)
+
+
+__all__ = ["PolicyError", "example_policy", "issue_mandate", "mandate_status", "revoke", "validate_policy"]
