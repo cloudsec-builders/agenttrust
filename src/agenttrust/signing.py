@@ -48,9 +48,14 @@ def _b64d(text: str) -> bytes:
     if not isinstance(text, str) or not text or len(text) > 200:
         raise SignatureError("malformed signature value")
     try:
-        return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
     except (ValueError, TypeError) as exc:
         raise SignatureError("malformed signature value") from exc
+    if _b64e(raw) != text:
+        # Reject non-canonical encodings (e.g. non-zero padding bits) so each
+        # signature has exactly one accepted textual form.
+        raise SignatureError("non-canonical signature encoding")
+    return raw
 
 
 def key_id_for(public_raw: bytes) -> str:

@@ -3,6 +3,7 @@
 import copy
 import datetime as dt
 import json
+import sys
 
 import pytest
 
@@ -14,12 +15,19 @@ from agenttrust.service import Authorizer, TrustedContext, find_current_mandate,
 from agenttrust.signing import IssuerKey, load_trusted_keys, verify_mandate
 
 
+def _flip(value, index):
+    chars = list(value)
+    chars[index] = "B" if chars[index] != "B" else "C"
+    return "".join(chars)
+
+
 def test_issue_and_verify(home):
     signed, path = issue_mandate(home, example_policy())
     m = load_verified_mandate(path, home.trusted_keys_dir)
     assert m.mandate_id == signed["mandate_id"]
     assert m.issuer == "local:test"
-    assert (path.stat().st_mode & 0o077) == 0
+    if sys.platform != "win32":
+        assert (path.stat().st_mode & 0o077) == 0
 
 
 @pytest.mark.parametrize(
@@ -29,7 +37,8 @@ def test_issue_and_verify(home):
         lambda d: d.update(expires_at="2099-01-01T00:00:00Z"),
         lambda d: d["subject"].update(agent="other"),
         lambda d: d.update(issuer="local:someone-else"),
-        lambda d: d["signature"].update(value=d["signature"]["value"][:-2] + "AA"),
+        lambda d: d["signature"].update(value=_flip(d["signature"]["value"], 10)),
+        lambda d: d["signature"].update(value=_flip(d["signature"]["value"], -1)),  # padding bits
         lambda d: d.pop("signature"),
         lambda d: d["signature"].update(alg="none"),
         lambda d: d["signature"].update(key_id="ed25519:0000000000000000"),
