@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.agenttrust/**)",
+      "Edit(~/.agenttrust/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "denyRead": ["~/.agenttrust"],
+      "denyWrite": ["~/.agenttrust"]
+    }
+  }
+}

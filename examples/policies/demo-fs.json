@@ -1,0 +1,66 @@
+{
+  "purpose": "Demo: read the project docs and keep notes/TODO.md up to date. Nothing else.",
+  "rules": [
+    {
+      "description": "List the workspace root",
+      "effect": "allow",
+      "tool": "list_files"
+    },
+    {
+      "arguments": {
+        "path": {
+          "path_under": "."
+        }
+      },
+      "description": "List any workspace directory",
+      "effect": "allow",
+      "tool": "list_files"
+    },
+    {
+      "arguments": {
+        "path": {
+          "path_one_of": [
+            "README.md",
+            "notes/TODO.md",
+            "src/app.py"
+          ]
+        }
+      },
+      "description": "Read the project docs and source",
+      "effect": "allow",
+      "tool": "read_file"
+    },
+    {
+      "arguments": {
+        "content": {
+          "any": true
+        },
+        "path": {
+          "path_equals": "notes/TODO.md"
+        }
+      },
+      "description": "Only the TODO list may be modified",
+      "effect": "allow",
+      "tool": "write_file"
+    },
+    {
+      "arguments": {
+        "path": {
+          "path_equals": ".env.synthetic"
+        }
+      },
+      "description": "Secrets files are never readable",
+      "effect": "deny",
+      "tool": "read_file"
+    },
+    {
+      "description": "Destructive operations are never delegated",
+      "effect": "deny",
+      "tool": "delete_directory"
+    }
+  ],
+  "server": "demo-fs",
+  "subject": {
+    "agent": "claude-code"
+  }
+}

@@ -1,0 +1,157 @@
+"""CLI workflow and the end-to-end demo."""
+
+import json
+
+from agenttrust.config import Home
+from conftest import cli
+
+
+def test_full_cli_workflow(tmp_path):
+    home = Home(tmp_path / "h")
+    out = cli("init", "--principal", "local:ci", home=home, check=True)
+    assert "AgentTrust home ready" in out.stdout
+    assert "already initialized" in cli("init", home=home, check=True).stdout
+
+    policy = tmp_path / "policy.json"
+    policy.write_text(cli("policy", "example", "--agent", "ci-agent", home=home, check=True).stdout)
+    assert "valid" in cli("policy", "validate", policy, home=home, check=True).stdout
+
+    cli(
+        "server",
+        "add",
+        "demo-fs",
+        "--",
+        "python3",
+        "-m",
+        "agenttrust.demo.fs_server",
+        "--root",
+        tmp_path,
+        home=home,
+        check=True,
+    )
+    assert "demo-fs" in cli("server", "list", home=home, check=True).stdout
+
+    issued = json.loads(cli("mandate", "issue", policy, "--ttl", "15m", "--json", home=home, check=True).stdout)
+    mid = issued["mandate_id"]
+    assert issued["issuer"] == "local:ci" and issued["signature"]["alg"] == "Ed25519"
+
+    listing = cli("mandate", "list", home=home, check=True).stdout
+    assert mid in listing and "active" in listing
+    inspect = cli("mandate", "inspect", mid, home=home, check=True).stdout
+    assert "signature   valid" in inspect and "ALLOW write_file" in inspect
+
+    base = ["check", "--mandate", mid, "--agent", "ci-agent", "--server", "demo-fs"]
+    allow = cli(*base, "--tool", "read_file", "--arguments", '{"path":"README.md"}', home=home)
+    assert allow.returncode == 0, allow.stderr
+    assert json.loads(allow.stdout)["decision"] == "allow"
+    deny = cli(*base, "--tool", "delete_directory", "--arguments", '{"path":"src"}', home=home)
+    assert deny.returncode == 3 and json.loads(deny.stdout)["reason"] == "explicit_deny"
+    wrong_agent = cli(
+        "check",
+        "--mandate",
+        mid,
+        "--agent",
+        "x",
+        "--server",
+        "demo-fs",
+        "--tool",
+        "read_file",
+        "--arguments",
+        '{"path":"README.md"}',
+        home=home,
+    )
+    assert wrong_agent.returncode == 3
+    invalid = cli(*base, "--tool", "read_file", "--arguments", '{"path": "a", "path": "b"}', home=home)
+    assert invalid.returncode == 2
+
+    assert "Revoked" in cli("revoke", mid, "--reason", "done", home=home, check=True).stdout
+    revoked = cli(*base, "--tool", "read_file", "--arguments", '{"path":"README.md"}', home=home)
+    assert revoked.returncode == 3 and json.loads(revoked.stdout)["reason"] == "revoked"
+
+    log = cli("log", "-n", "50", home=home, check=True).stdout
+    assert "ALLOW read_file" in log and "DENY  delete_directory" in log and "mandate_revoked" in log
+    denies = cli("log", "--decision", "deny", "--json", home=home, check=True).stdout.splitlines()
+    assert all(json.loads(line)["decision"] == "deny" for line in denies)
+    assert "OK:" in cli("log", "verify", home=home, check=True).stdout
+
+    doctor = cli("doctor", home=home)
+    assert "[FAIL]" not in doctor.stdout, doctor.stdout
+    assert "no active mandate" in doctor.stdout
+
+    cc = cli(
+        "mcp-config", "--client", "claude-code", "--server", "demo-fs", "--agent", "ci-agent", home=home, check=True
+    ).stdout
+    assert "claude mcp add --transport stdio --scope local agenttrust --" in cc
+    assert '"mcpServers"' in cc and '"denyRead"' in cc
+    codex = cli(
+        "mcp-config", "--client", "codex", "--server", "demo-fs", "--agent", "ci-agent", home=home, check=True
+    ).stdout
+    assert "codex mcp add agenttrust --" in codex and "[mcp_servers.agenttrust]" in codex
+
+
+def test_doctor_reports_uninitialized_and_broken_state(tmp_path):
+    home = Home(tmp_path / "h")
+    assert cli("doctor", home=home).returncode == 1
+    cli("init", home=home, check=True)
+    home.revocations_path.write_text("{")
+    out = cli("doctor", home=home)
+    assert out.returncode == 1 and "revocation" in out.stdout
+
+
+def test_issue_rejects_bad_policy_and_ttl(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    policy = tmp_path / "p.json"
+    policy.write_text(
+        json.dumps(
+            {"subject": {"agent": "a"}, "server": "s", "purpose": "p", "rules": [{"effect": "allow", "tool": "t*"}]}
+        )
+    )
+    assert cli("mandate", "issue", policy, home=home).returncode == 1
+    policy.write_text(
+        json.dumps(
+            {"subject": {"agent": "a"}, "server": "s", "purpose": "p", "rules": [{"effect": "allow", "tool": "t"}]}
+        )
+    )
+    bad_ttl = cli("mandate", "issue", policy, "--ttl", "90d", home=home)
+    assert bad_ttl.returncode == 1 and "30 day" in bad_ttl.stderr
+
+
+def test_toml_policy(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    policy = tmp_path / "p.toml"
+    policy.write_text(
+        'server = "s"\npurpose = "p"\n[subject]\nagent = "a"\n'
+        '[[rules]]\neffect = "allow"\ntool = "read_file"\n'
+        '[rules.arguments.path]\npath_equals = "README.md"\n'
+    )
+    assert cli("mandate", "issue", policy, home=home).returncode == 0
+
+
+def test_demo_setup_prints_integration_commands(tmp_path):
+    home = Home(tmp_path / "h")
+    out = cli("demo", "setup", "--workspace", tmp_path / "ws", home=home, check=True).stdout
+    assert "claude mcp add" in out and "codex mcp add" in out
+    assert (tmp_path / "ws" / "README.md").exists()
+    refuse = cli("demo", "setup", "--workspace", home.root / "inside", home=home)
+    assert refuse.returncode == 1
+
+
+def test_end_to_end_demo():
+    from agenttrust.demo.scenario import run_demo
+
+    assert run_demo(keep=False, verbose=False) == 0
+
+
+def test_example_policies_are_valid():
+    import pathlib
+
+    from agenttrust.config import load_policy_file
+    from agenttrust.ops import validate_policy
+
+    examples = pathlib.Path(__file__).resolve().parents[1] / "examples" / "policies"
+    files = sorted(examples.glob("*.json")) + sorted(examples.glob("*.toml"))
+    assert files
+    for f in files:
+        validate_policy(load_policy_file(f))

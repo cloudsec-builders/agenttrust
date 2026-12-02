@@ -4,3 +4,9 @@ local-audit.jsonl
 *.local.json
 .env
 .venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+agenttrust-demo-workspace/

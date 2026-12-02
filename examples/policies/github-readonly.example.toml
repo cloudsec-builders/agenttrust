@@ -1,0 +1,36 @@
+# Illustrative policy for a GitHub MCP server profile named "github".
+# Tool and argument names depend on the server and its version: confirm them
+# with `tools/list` (e.g. run the server behind `agenttrust serve` once and
+# check `agenttrust log`) before issuing a mandate. Not tested against a live
+# GitHub server in CI.
+server = "github"
+purpose = "Read one repository and open pull requests against it, nothing else"
+
+[subject]
+agent = "claude-code"
+
+[[rules]]
+effect = "allow"
+tool = "get_file_contents"
+description = "Read files of cloudsec-builders/demo only"
+additional_arguments = "allow"   # e.g. path, ref; the repository is pinned below
+[rules.arguments.owner]
+equals = "cloudsec-builders"
+[rules.arguments.repo]
+equals = "demo"
+
+[[rules]]
+effect = "allow"
+tool = "create_pull_request"
+additional_arguments = "allow"
+[rules.arguments.owner]
+equals = "cloudsec-builders"
+[rules.arguments.repo]
+equals = "demo"
+[rules.arguments.base]
+equals = "main"
+
+[[rules]]
+effect = "deny"
+tool = "merge_pull_request"
+description = "Merging stays a human decision"

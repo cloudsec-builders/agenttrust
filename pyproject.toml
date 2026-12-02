@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agenttrust"
+version = "0.2.0"
+description = "Signed, time-boxed, revocable permissions for AI agent MCP tool calls, enforced by a local MCP proxy."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "CloudSec Builders" }]
+keywords = ["mcp", "ai-agents", "authorization", "security", "claude-code", "codex"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Security",
+]
+dependencies = ["cryptography>=42"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+interop = ["mcp>=1.20"]
+
+[project.scripts]
+agenttrust = "agenttrust.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cloudsec-builders/agenttrust"
+Issues = "https://github.com/cloudsec-builders/agenttrust/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE", "RUF"]
+ignore = ["S101", "S603", "S607", "RUF001", "RUF002", "RUF003", "UP040"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "BLE", "B"]

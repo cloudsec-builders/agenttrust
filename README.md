@@ -1,85 +1,148 @@
-# AgentTrust Free — experimental local mandate checker
+# AgentTrust
 
-**Status:** proof of concept, not production security software. By CloudSec Builders.
+**Signed, time-boxed, revocable permissions for AI agent tool calls, enforced by a local MCP proxy.**
 
-AgentTrust Free is an offline, deterministic decision point for proposed agent actions.
-It accepts a time-limited mandate and returns **allow** or **deny** for an exact
-agent/action/resource tuple. The command can log decisions to a local JSONL file.
+By CloudSec Builders. Status: **alpha (0.2.0)**. Free, local, MIT-licensed. No account, no hosted
+service, no telemetry, no AI model in the decision path.
 
-It does **not** create or restrict AWS/GitHub credentials, isolate an agent,
-intercept Claude Code/Codex tool calls automatically, provide cryptographic
-mandates, verify agent identities or prevent bypass. An agent with independent
-credentials can act without consulting AgentTrust. You must build a trusted
-enforcement proxy or credential broker before claiming real enforcement.
+AI coding agents (Claude Code, Codex, ...) call tools through the Model Context Protocol (MCP).
+Out of the box, an MCP server gives the agent every tool it has, with any arguments, for as long as
+it is connected. AgentTrust sits between the agent and that server and answers five questions for
+every tool call:
 
-## Requirements
+| Question | How AgentTrust answers it |
+|---|---|
+| Which agent is acting? | The identity is fixed by the developer in the MCP client configuration (`--agent`), never taken from the agent's messages. |
+| Who authorized it? | Each mandate is signed with Ed25519 by a local issuer key and names its issuing principal. |
+| What exactly may it do? | An allowlist of tools **and argument values** (exact values, exact paths, path prefixes). Everything else is denied. |
+| Until when? | Every mandate expires (default 1 hour, maximum 30 days) and can be revoked at any moment. |
+| Can it be prevented and audited? | Denied calls never reach the MCP server. Every decision is written to a hash-chained local log. |
 
-Python 3.11+; no third-party packages, cloud account or AI API required.
-
-## Quickstart
-
-From the AgentTrust repository root:
-
-```bash
-python3 agenttrust.py check \
-  --mandate examples/development-mandate.json \
-  --agent my-coding-agent \
-  --action github.pr.create \
-  --resource cloudsec-builders/demo \
-  --audit ./local-audit.jsonl
-echo $?
+```text
+Claude Code / Codex ──stdio──▶ agenttrust serve ──stdio──▶ real MCP server
+                               │  ├─ signed mandate (verified at start)
+                               │  ├─ revocation list (checked on every call)
+                               │  └─ decision log (every call, hash-chained)
+                               └─ denied calls are answered here and never forwarded
 ```
 
-Exit codes: **0 allow**, **3 deny**, **2 invalid input / cannot write audit**.
-Never interpret any nonzero code as authorization.
+## Five-minute demo
 
-Denied example:
-
-```bash
-python3 agenttrust.py check \
-  --mandate examples/development-mandate.json \
-  --agent my-coding-agent \
-  --action aws.ec2.terminate \
-  --resource arn:aws:ec2:eu-west-1:111122223333:instance/i-example
-```
-
-The example expires in 2099 for repeatable demos only. **Real mandates should
-expire in minutes or hours.** Never use the example for production authorization.
-
-## Tests
+Requires Python 3.11+. Nothing is installed outside the virtual environment, and the demo runs in a
+temporary directory.
 
 ```bash
-python3 -m unittest discover -s tests -v
+git clone https://github.com/cloudsec-builders/agenttrust.git
+cd agenttrust
+python3 -m venv .venv && source .venv/bin/activate
+pip install .
+agenttrust demo run
 ```
 
-## Model
+The demo starts the real proxy in front of a synthetic file server and drives it over MCP like an
+agent would. It checks 20 behaviors, including:
 
-A mandate contains `version`, `mandate_id`, `agent_id`, `expires_at`
-(RFC3339 with timezone), and nonempty `rules`. Every rule defines exact
-`action`, exact `resource`, and `effect` = `allow` or `deny`.
-No wildcard, substring, regex or partial ARN matching in v0.
+```text
+[PASS]   2. Read a permitted file (README.md)                         allowed
+[PASS]   3. Update the authorized file (notes/TODO.md)                allowed
+[PASS]   4. Unauthorized modification (src/app.py)                    denied
+[PASS]   5. Destructive operation (delete_directory src)              denied
+[PASS]   6. Argument outside scope via traversal (notes/../.env...)   denied
+[PASS]   7. Same call after 'agenttrust revoke' (no restart)          denied
+[PASS]   9. Mandate with 2s TTL, called again after expiry            denied
+[PASS]  8a. Revocation state corrupted -> permitted call              denied
+[PASS]  8d. Modified (forged) mandate file                            proxy refuses to start
+[PASS]  10. Every decision recorded, chain verifies, no secrets logged
+```
 
-Evaluations **deny by default**. Expired mandates, unmatched agents, missing
-rules, and explicit deny rules cannot authorize. Explicit deny takes precedence.
-This is a simple decision engine, not a fully authenticated authorization service.
+> **Intel Mac note:** recent `cryptography` releases ship no x86_64 macOS wheel and try to compile
+> Rust. Use `pip install --only-binary cryptography .` to pick the newest prebuilt wheel.
 
-## Security model and limitations
+## Use it with Claude Code
 
-- Mandate JSON is **untrusted input**; do not use unverified mandates to
-  protect valuable resources. Local admins can modify mandates or logs.
-- Command arguments and local audit logs may expose identifiers. Avoid secrets
-  in resource identifiers. Restrict local log access and configure retention.
-- No rate limits, revocation registry, trusted clock, replay protection,
-  issuer signatures, approval workflow or distributed policy synchronization.
-- The CLI enforces **nothing by itself**. The calling integration MUST deny
-  the action for any nonzero exit, and must not expose another bypass path.
-- JSONL audit is not tamper-proof and should not be marketed as audit-grade proof.
-- Never grant broad production permissions to an agent based on this prototype.
+```bash
+agenttrust demo setup --workspace ~/agenttrust-demo-workspace
+```
 
-See [architecture](docs/ARCHITECTURE.md), [integration guide](docs/INTEGRATION.md),
-[security considerations](docs/SECURITY.md), and [roadmap](docs/ROADMAP.md).
+This creates a synthetic workspace, a server profile, a signed two-hour mandate, and prints the exact
+`claude mcp add ...` command to run. Then ask Claude Code to read `README.md`, edit
+`notes/TODO.md`, and delete `src`. The first two work. The delete is refused with a message
+from AgentTrust. Then run `agenttrust revoke <mandate-id>` and watch the next call fail.
+`agenttrust log` shows every decision.
+
+The same flow was run against Claude Code 2.1.334 (headless `claude -p` with `--mcp-config`); see
+[docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md). OpenAI Codex configuration is documented but was
+**not** tested: see [docs/CODEX.md](docs/CODEX.md).
+
+## Protect your own MCP server
+
+```bash
+agenttrust init
+agenttrust server add github --env GITHUB_TOKEN=... -- github-mcp-server stdio
+agenttrust policy example --server github > my-policy.json   # then edit the rules
+agenttrust mandate issue my-policy.json --ttl 2h
+agenttrust mcp-config --client claude-code --server github --agent claude-code
+```
+
+Main commands: `init`, `doctor`, `policy example|validate`, `mandate issue|list|inspect|revoke`,
+`check`, `server add|list`, `serve`, `log [verify]`, `mcp-config`, `demo run|setup`.
+See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
+[policy reference](docs/POLICY_REFERENCE.md).
+
+## What AgentTrust guarantees, and what it does not
+
+**Guaranteed, for tool calls that go through `agenttrust serve`:**
+
+- A call is forwarded only if a valid, signed, unexpired, unrevoked mandate for the configured agent
+  and server contains an allow rule whose argument constraints all match, and no deny rule matches.
+- Every other outcome is a denial. This includes errors, malformed input, unreadable revocation
+  state, an unwritable decision log, and a crashed downstream server.
+- Revocation and expiry apply to running sessions on the next call.
+- Non-tool MCP features that could bypass tool policy are refused: resources, prompts, completions,
+  tasks, and server-initiated sampling.
+- No language model takes part in any decision.
+
+**Not guaranteed (read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)):**
+
+- **AgentTrust only controls what passes through it.** An agent that also has a shell, other MCP
+  servers, its own credentials or network access can act without AgentTrust. Claude Code's Bash,
+  Edit and WebFetch tools, for example, are not controlled by AgentTrust.
+- **The AgentTrust home directory (`~/.agenttrust`) is trusted.** A process running as your OS user
+  that can write there can reset revocations, trust its own key or read downstream credentials.
+  Keep agents away from it (Claude Code sandbox and deny rules: see
+  [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md)), or run the agent as another OS user or in a
+  container.
+- **The downstream server must confine itself.** AgentTrust checks argument *values*. It cannot see
+  the server's file system, so it cannot resolve symlinks. It also cannot know what a tool really
+  does with an allowed argument.
+- **The decision log is not tamper-proof.** The hash chain detects naive edits, not an attacker
+  who rewrites the whole file.
+- The identity is the one you configure for each MCP client entry. AgentTrust does not
+  authenticate the agent process cryptographically.
+- AgentTrust has not had an independent security audit. Do not use it as the only control for
+  production cloud privileges.
+
+## Documentation
+
+[Getting started](docs/GETTING_STARTED.md) ·
+[Architecture](docs/ARCHITECTURE.md) ·
+[Threat model](docs/THREAT_MODEL.md) ·
+[Policy reference](docs/POLICY_REFERENCE.md) ·
+[MCP integration](docs/MCP_INTEGRATION.md) ·
+[Claude Code](docs/CLAUDE_CODE.md) ·
+[Codex](docs/CODEX.md) ·
+[Testing](docs/TESTING.md) ·
+[Roadmap](docs/ROADMAP.md) ·
+[Changelog](CHANGELOG.md) ·
+[Security policy](SECURITY.md) ·
+[Contributing](CONTRIBUTING.md)
+
+## Version 1 compatibility
+
+The 0.1.0 checker still works: `agenttrust check --mandate examples/development-mandate.json --agent
+my-coding-agent --action github.pr.create --resource cloudsec-builders/demo` (exit 0 allow, 3 deny,
+2 invalid). The root-level `agenttrust.py` script was removed; see [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-This experimental directory is MIT licensed; see LICENSE. Other repository
-content may have different licensing.
+MIT. See [LICENSE](LICENSE).
