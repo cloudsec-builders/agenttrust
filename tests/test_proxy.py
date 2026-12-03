@@ -34,7 +34,19 @@ def test_tools_list_filtered_and_annotated(proxy):
     c = proxy()
     c.initialize()
     tools = {t["name"]: t for t in c.list_tools()}
-    assert set(tools) == {"echo", "env_dump", "ask_sampling", "unsolicited", "crash", "slow"}
+    assert set(tools) == {
+        "echo",
+        "env_dump",
+        "ask_sampling",
+        "ask_roots",
+        "ask_elicitation",
+        "unsolicited",
+        "crash",
+        "slow",
+        "wait_gate",
+        "need_input",
+        "make_task",
+    }  # task_only is hidden (requires tasks), hidden_admin is not granted
     assert "hidden_admin" not in tools
     assert '[AgentTrust: allowed only with msg in ["hi","hello"]]' in tools["echo"]["description"]
 
@@ -116,8 +128,7 @@ def test_sampling_blocked_and_capability_stripped(proxy, recorder):
     c = proxy()
     c.initialize()
     init = next(m for m in received(recorder) if m.get("method") == "initialize")
-    assert "sampling" not in init["params"]["capabilities"]
-    assert "roots" in init["params"]["capabilities"]
+    assert init["params"]["capabilities"] == {}
     r = c.call_tool("ask_sampling", {})
     reply = json.loads(result_text(r))
     assert reply["error"]["code"] == -32601 and "blocked" in reply["error"]["message"]

@@ -47,13 +47,81 @@ class TrustedContext:
 
 
 class AuthorizationBackend(Protocol):
+    """What the proxy needs from an authorization service.
+
+    A tool call goes through three recorded steps, correlated by ``call_id``:
+
+    1. ``authorize_tool_call``: the policy decision;
+    2. ``confirm_forward``: revocation and expiry re-checked immediately
+       before the request is written to the downstream server; a deny here
+       means the call is not forwarded;
+    3. ``record_outcome``: what the downstream server reported, if anything.
+
+    An ``allow`` decision is therefore *not* evidence that anything ran.
+    """
+
     def visible_tools(self) -> set[str]: ...
 
     def describe_tool(self, tool: str) -> str: ...
 
-    def authorize_tool_call(self, tool: str, arguments: Any) -> Decision: ...
+    def authorize_tool_call(self, tool: str, arguments: Any, *, call_id: str | None = None) -> Decision: ...
+
+    def confirm_forward(self, call_id: str, tool: str) -> Decision: ...
+
+    def record_outcome(self, call_id: str, tool: str, outcome: str, **fields: Any) -> None: ...
 
     def record_event(self, event: dict[str, Any]) -> None: ...
+
+
+# Outcomes recorded for a forwarded call (see docs/THREAT_MODEL.md, AT-10).
+OUTCOMES = {
+    "completed",  # downstream returned a result without isError (its claim, not verified)
+    "tool_error",  # downstream returned a result with isError: true
+    "protocol_error",  # downstream returned a JSON-RPC error
+    "input_required_rejected",  # downstream asked for more input; not supported in 0.2.x
+    "task_rejected",  # downstream turned the call into a task; may still run downstream
+    "invalid_result",  # downstream result was malformed
+    "cancel_requested",  # client sent notifications/cancelled; not a final outcome
+    "unknown",  # no response (downstream exited or proxy stopped); may or may not have run
+}
+
+_GENERIC_STATE_ERROR = (
+    "AgentTrust could not verify its authorization state, so the call was not executed. "
+    "The operator can run 'agenttrust doctor'."
+)
+_AGENT_MESSAGES = {
+    "explicit_deny": "a deny rule in the mandate matches this call",
+    "argument_not_permitted": "this tool is permitted only with the argument values shown in its description",
+    "tool_not_permitted": "this tool is not granted by the current mandate",
+    "invalid_path": "a path argument is not an acceptable workspace-relative path",
+    "expired": "the mandate has expired",
+    "not_yet_valid": "the mandate is not valid yet",
+    "revoked": "the mandate has been revoked",
+    "agent_mismatch": "the mandate does not cover this agent",
+    "session_mismatch": "the mandate does not cover this session",
+    "server_mismatch": "the mandate does not cover this server",
+    "invalid_arguments": "the tool arguments are malformed",
+    "invalid_request": "the request is malformed",
+    "revocation_state_unavailable": _GENERIC_STATE_ERROR,
+    "audit_unavailable": _GENERIC_STATE_ERROR,
+    "evaluation_error": _GENERIC_STATE_ERROR,
+}
+
+
+def agent_message(decision: Decision, rule_description: str | None = None) -> str:
+    """Text shown to the agent for a denial.
+
+    Data minimization: only fixed templates, plus the rule description the
+    mandate author wrote for an explicit deny. Internal details (file paths,
+    parser errors, mandate ids) stay in the local decision log.
+    """
+    text = _AGENT_MESSAGES.get(decision.reason, "the call is not authorized")
+    if decision.reason == "explicit_deny" and rule_description:
+        text = f"{text} ({rule_description.rstrip('.')})"
+    return (
+        f"AgentTrust denied this tool call ({decision.reason}): {text}. "
+        "This decision is enforced outside the model and cannot be overridden from the conversation."
+    )
 
 
 def load_verified_mandate(path: pathlib.Path, trusted_keys_dir: pathlib.Path) -> Mandate:
@@ -82,7 +150,7 @@ def find_current_mandate(home: Home, agent: str, server: str, now: dt.datetime |
             continue
         if m.agent != agent or m.server != server or not (m.not_before <= now < m.expires_at):
             continue
-        if store.is_revoked(m.mandate_id):
+        if store.is_revoked(m.mandate_id, m.issued_at):
             continue
         if best is None or m.issued_at > best[0]:
             best = (m.issued_at, path)
@@ -127,9 +195,17 @@ class Authorizer:
         names = {n for r in self.mandate.rules_for(tool) for n, c in r.arguments.items() if c.op != "any"}
         return {n: redact_value(arguments[n]) for n in sorted(names) if n in arguments}
 
-    def authorize_tool_call(self, tool: str, arguments: Any) -> Decision:
+    def _is_revoked(self) -> bool:
+        return self.revocations.is_revoked(self.mandate.mandate_id, self.mandate.issued_at)
+
+    def rule_description(self, decision: Decision) -> str | None:
+        if decision.rule_index is None:
+            return None
+        return self.mandate.rules[decision.rule_index].description
+
+    def authorize_tool_call(self, tool: str, arguments: Any, *, call_id: str | None = None) -> Decision:
         try:
-            revoked = self.revocations.is_revoked(self.mandate.mandate_id)
+            revoked = self._is_revoked()
             decision = evaluate(
                 self.mandate,
                 agent=self.context.agent,
@@ -146,10 +222,8 @@ class Authorizer:
             decision = deny("evaluation_error", type(exc).__name__)
 
         event = {
-            "event": "tool_call",
-            "mandate_id": self.mandate.mandate_id,
-            "agent": self.context.agent,
-            "server": self.context.server,
+            "event": "authorization",
+            "call_id": call_id,
             "tool": tool[:256] if isinstance(tool, str) else repr(tool)[:128],
             "argument_names": sorted(str(k)[:128] for k in arguments)[:64] if isinstance(arguments, dict) else None,
             "arguments_sha256": _safe_digest(arguments),
@@ -157,12 +231,66 @@ class Authorizer:
             **decision.as_dict(),
         }
         try:
-            self.log.append(event)
+            self.record_event(event)
         except AuditError as exc:
             if decision.allowed:
                 # An action we cannot record is an action we do not allow.
                 return deny("audit_unavailable", str(exc))
         return decision
+
+    def confirm_forward(self, call_id: str, tool: str) -> Decision:
+        """Last check before the request is written downstream.
+
+        Re-reads revocation state and the clock, then records the forwarding
+        attempt. Any failure, including failure to record, aborts forwarding.
+        """
+        try:
+            now = self.clock()
+            if self._is_revoked():
+                decision = deny("revoked", "revoked between authorization and forwarding")
+            elif now >= self.mandate.expires_at:
+                decision = deny("expired", "expired between authorization and forwarding")
+            else:
+                decision = Decision("allow", "forwarded")
+        except RevocationError as exc:
+            decision = deny("revocation_state_unavailable", str(exc))
+        except Exception as exc:  # noqa: BLE001
+            decision = deny("evaluation_error", type(exc).__name__)
+        status = "forwarded" if decision.allowed else "aborted"
+        try:
+            self.record_event(
+                {
+                    "event": "forward",
+                    "call_id": call_id,
+                    "tool": tool[:256],
+                    "status": status,
+                    **({} if decision.allowed else {"reason": decision.reason, "detail": decision.detail}),
+                }
+            )
+        except AuditError as exc:
+            return deny("audit_unavailable", str(exc))
+        return decision
+
+    def record_outcome(self, call_id: str, tool: str, outcome: str, **fields: Any) -> None:
+        """Record what the downstream server reported. Never raises AuditError."""
+        if outcome not in OUTCOMES:
+            outcome = "unknown"
+        try:
+            revoked_now: bool | None = self._is_revoked()
+        except RevocationError:
+            revoked_now = None
+        event = {
+            "event": "outcome",
+            "call_id": call_id,
+            "tool": tool[:256],
+            "outcome": outcome,
+            "mandate_revoked_at_outcome": revoked_now,
+        }
+        event.update({k: v for k, v in fields.items() if k in ("error_code", "result_bytes", "result_type")})
+        try:
+            self.record_event(event)
+        except AuditError:
+            pass  # the call already ran (or not); nothing left to deny
 
     def record_event(self, event: dict[str, Any]) -> None:
         payload = {

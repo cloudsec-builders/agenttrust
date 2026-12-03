@@ -157,17 +157,33 @@ class DecisionLog:
 
 
 def format_record(record: dict[str, Any]) -> str:
-    """One-line human summary for ``agenttrust log``."""
+    """One-line human summary for ``agenttrust log``.
+
+    ``authorization`` lines are decisions, ``forward`` lines say whether the
+    request was written to the downstream server, and ``outcome`` lines say
+    what the downstream server reported. Only an ``outcome`` of ``completed``
+    indicates (by the server's own claim) that the operation ran.
+    """
     kind = record.get("event", "?")
     ts = record.get("timestamp", "")
-    if kind == "tool_call":
+    call = str(record.get("call_id") or "")[:8]
+    if kind in ("authorization", "tool_call"):
         decision = record.get("decision", "?").upper()
         values = record.get("constrained_values") or {}
-        shown = " ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in values.items())
-        return (
-            f"{ts} {decision:5} {record.get('tool')} {shown} "
-            f"reason={record.get('reason')} mandate={record.get('mandate_id')}"
-        ).rstrip()
+        parts = [f"{ts} {decision:5} {record.get('tool')}"]
+        parts += [f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in values.items()]
+        parts.append(f"reason={record.get('reason')}")
+        if call:
+            parts.append(f"call={call}")
+        parts.append(f"mandate={record.get('mandate_id')}")
+        return " ".join(parts)
+    if kind == "forward":
+        label = "FWD" if record.get("status") == "forwarded" else "ABORT"
+        extra = f" reason={record.get('reason')}" if record.get("reason") else ""
+        return f"{ts} {label:5} {record.get('tool')} call={call}{extra}"
+    if kind == "outcome":
+        extra = " (mandate revoked since)" if record.get("mandate_revoked_at_outcome") else ""
+        return f"{ts} {'OUT':5} {record.get('tool')} outcome={record.get('outcome')} call={call}{extra}"
     extras = {k: record[k] for k in ("mandate_id", "reason", "method", "detail") if k in record}
     return f"{ts} {kind} " + " ".join(f"{k}={v}" for k, v in extras.items())
 
