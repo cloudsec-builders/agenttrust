@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenttrust"
-version = "0.2.0"
+version = "0.2.1"
 description = "Signed, time-boxed, revocable permissions for AI agent MCP tool calls, enforced by a local MCP proxy."
 readme = "README.md"
 license = "MIT"

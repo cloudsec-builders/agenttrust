@@ -20,7 +20,8 @@ agenttrust demo run                      # end-to-end check, ~4 s
 - `src/agenttrust/mcp/proxy.py`: the enforcement boundary. Protocol changes need tests in
   `tests/test_proxy.py` (real processes) and, if lifecycle-related, `tests/test_sdk_interop.py`.
 - `src/agenttrust/legacy.py`: frozen version 1 behavior. Do not change it.
-- `docs/THREAT_MODEL.md`: update it whenever a guarantee or limitation changes.
+- `docs/THREAT_MODEL.md`: update it whenever a guarantee or limitation changes. Never document a
+  guarantee without a test that substantiates it.
   `tests/test_bypass_limitations.py` pins the documented limitations.
 
 ## Invariants (do not break)
@@ -28,12 +29,16 @@ agenttrust demo run                      # end-to-end check, ~4 s
 1. Fail closed: any exception, unreadable state or unwritable log means deny. Never forward a
    `tools/call` that was not explicitly allowed.
 2. Identity and server binding come from the `serve` command line, never from MCP messages.
-3. The forwarded message is the exact object that was evaluated (no re-parsing downstream).
-4. Allow matching is strict, deny matching is loose.
-5. No LLM call, network call or telemetry in the decision path. No new runtime dependencies without
+3. The forwarded message is the exact object that was evaluated, rebuilt from allowlisted fields.
+   New MCP fields or features are refused until explicitly supported and tested.
+4. Every `tools/call` goes authorize -> confirm_forward -> outcome. Never present an allow as
+   execution; never forward without a durable `forward` record.
+5. Allow matching is strict, deny matching is loose.
+6. No LLM call, network call or telemetry in the decision path. No new runtime dependencies without
    a strong reason. Crypto only through `cryptography`.
-6. Never log raw tool arguments or credentials.
-7. Never use real credentials or real cloud resources in tests or examples.
+7. Never log raw tool arguments, results or credentials. Agent-facing messages use fixed templates.
+8. Revocation state is only ever replaced by a complete, validated document, atomically.
+9. Never use real credentials or real cloud resources in tests or examples.
 
 ## Conventions
 

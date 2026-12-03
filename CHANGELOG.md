@@ -4,7 +4,67 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
-## [0.2.0] - unreleased
+## [0.2.1] - unreleased (security hardening)
+
+Addresses findings AT-03, AT-04, AT-05 and AT-10 of the Codex security audit, partially AT-08,
+and documents the rest (see docs/THREAT_MODEL.md and docs/BROKER_ARCHITECTURE.md).
+**0.2.1 does not protect capabilities reachable outside its MCP enforcement boundary.**
+
+### Security
+- **AT-03, MCP authorization coverage:**
+  - Every relayed request is rebuilt from a per-method field allowlist.
+  - `tools/call` accepts only `name`, `arguments` (must be an object) and `_meta`.
+    `inputResponses`, `requestState`, `task` and unknown fields are rejected with `-32602`
+    before authorization and never forwarded.
+  - `_meta` is reduced to standard keys. Client capabilities are replaced by `{}`.
+  - Results with `resultType` other than `complete` (`input_required`, `task`) are not relayed.
+  - Server-initiated requests other than `ping` (`roots/list`, `elicitation/create`, sampling)
+    are refused.
+  - Protocol versions are validated: handshake 2024-11-05 to 2025-11-25, stateless 2026-07-28,
+    `-32022` otherwise.
+  - Tools requiring tasks are hidden.
+- **AT-04, revocation timing:**
+  - Revocation and expiry are re-checked immediately before forwarding.
+  - The effect at each stage of a call is specified and tested. Already-forwarded operations are
+    explicitly *not* cancelled.
+- **AT-05, revocation recovery:**
+  - Recovery publishes one complete replacement state atomically, under the lock, with a
+    directory fsync. It never publishes an intermediate empty state.
+  - The new `revoked_issued_before` cutoff revokes every mandate issued before recovery,
+    including mandates whose files were deleted but which are still held by a running proxy.
+  - A brand-new home is the only case that gets an empty state.
+  - Interrupted recovery stays fail-closed and can be re-run.
+- **AT-10, audit accuracy:**
+  - Each call is now logged as `authorization`, `forward` (forwarded/aborted) and `outcome`
+    (`completed`, `tool_error`, `protocol_error`, `input_required_rejected`, `task_rejected`,
+    `invalid_result`, `cancel_requested`, `unknown`), correlated by `call_id`.
+  - An allow is no longer presented as execution.
+  - Agent-facing denial messages are fixed templates without internal details.
+  - Result contents are never logged.
+
+### Added
+- `agenttrust revoke --all`: revoke every mandate issued until now.
+- `agenttrust init --recover-revocations`: rebuild a corrupt revocation state conservatively. The
+  corrupt file is kept as a backup.
+- `docs/BROKER_ARCHITECTURE.md`: 0.3.0 isolated-broker design for AT-01, AT-02, AT-06 to AT-09.
+- `tools/boundary-checks/`: scripts that reproduce the OS and container boundary experiments.
+- Regression tests: `test_mcp_coverage.py`, `test_revocation_timing.py`,
+  `test_revocation_recovery.py`, `test_audit_model.py`.
+
+### Changed (behavior visible to integrators)
+- `subscriptions/listen` and `notifications/roots/list_changed` are no longer relayed.
+- Server `roots/list` and `elicitation/create` requests are no longer relayed to the client.
+- The downstream server receives empty client capabilities.
+- Requests other than `initialize`/`ping` are refused until a supported protocol version is
+  negotiated (or carried in `_meta`).
+- Decision log: the per-call event `tool_call` is replaced by `authorization`, `forward` and
+  `outcome`. `agenttrust log` shows them as `ALLOW`/`DENY`, `FWD`/`ABORT` and `OUT`.
+- `revocations.json` is written in format version 2. **0.2.0 cannot read it and denies every
+  call**, which is intentional (fail closed). Upgrade running proxies together with the CLI.
+- Denial texts shown to the agent no longer include internal details such as file paths, parser
+  errors or mandate ids. Those remain in the local log.
+
+## [0.2.0] - 2026-12-02
 
 ### Added
 - **MCP enforcement proxy** (`agenttrust serve`): a stdio proxy between an MCP client and a downstream

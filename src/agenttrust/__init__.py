@@ -7,6 +7,6 @@ The version 1 API (``decide``, ``validate``, ``parse_time``, ``append_audit``,
 from .errors import PolicyError
 from .legacy import append_audit, decide, parse_time, validate
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = ["PolicyError", "__version__", "append_audit", "decide", "parse_time", "validate"]

@@ -21,25 +21,63 @@ Generic `mcpServers` JSON:
 agenttrust mcp-config --client json --server PROFILE --agent AGENT_ID
 ```
 
-## Protocol behavior
+## Supported MCP surface (0.2.1)
+
+AgentTrust relays a validated subset of MCP. Anything not listed here is refused. Every relayed
+message is rebuilt from the allowlisted fields below, so unknown fields are never forwarded.
+
+**Protocol versions**
+
+| Lifecycle | Versions | Notes |
+|---|---|---|
+| Handshake (`initialize`) | 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | The version negotiated by the server must be in this list, or the session is refused. Requests other than `initialize`/`ping` are refused until a version is negotiated. |
+| Stateless (`server/discover`, per-request `_meta`) | 2026-07-28 | Requests carrying another `io.modelcontextprotocol/protocolVersion` get `-32022` with `{"supported": ["2026-07-28"], ...}`. `server/discover` results are filtered to this version. |
+
+Interoperability is tested with the official MCP Python SDK 2.3.0 in both lifecycles.
+
+**Client → server**
+
+| Message | Fields forwarded (besides `_meta`) | Behavior |
+|---|---|---|
+| `initialize` | `protocolVersion`, `capabilities` (replaced by `{}`), `clientInfo` | Server capabilities in the result reduced to `tools`, `logging` |
+| `server/discover` | — | Result: capabilities reduced, `supportedVersions` filtered |
+| `ping` | — | relayed |
+| `tools/list` | `cursor` | Result filtered to granted tools (tools requiring tasks are hidden). Descriptions annotated with the allowed arguments. |
+| `tools/call` | `name`, `arguments` (object) | Authorized, re-checked, then forwarded. **Any other field is rejected with `-32602`**, including `inputResponses`, `requestState` and `task`. |
+| `logging/setLevel` | `level` | relayed |
+| `notifications/initialized` | — | relayed |
+| `notifications/cancelled` | `requestId`, `reason` | relayed and recorded as `cancel_requested` |
+| `notifications/progress` | `progressToken`, `progress`, `total`, `message` | relayed |
+| everything else (`resources/*`, `prompts/*`, `completion/*`, `tasks/*`, `subscriptions/listen`, `notifications/roots/list_changed`, ...) | — | requests get `-32601`; notifications dropped |
+
+`_meta` keeps only `progressToken`, `io.modelcontextprotocol/protocolVersion`,
+`io.modelcontextprotocol/clientCapabilities` (replaced by `{}`), `io.modelcontextprotocol/clientInfo`
+and `io.modelcontextprotocol/logLevel`.
+
+**Server → client**
 
 | Message | Behavior |
 |---|---|
-| `initialize`, `notifications/initialized`, `ping`, `server/discover` | relayed. Server capabilities reduced to `tools`, `logging`. Client `sampling` capability removed. |
-| `tools/list` | relayed. Result filtered to granted tools, descriptions annotated with the allowed arguments. |
-| `tools/call` | authorized first. Allowed calls are relayed unchanged. Denied calls get `{"isError": true, "content": [{"type": "text", "text": "AgentTrust denied this tool call (<reason>): ..."}]}`. |
-| `logging/setLevel`, `subscriptions/listen`, `notifications/cancelled`, `notifications/progress`, `notifications/roots/list_changed` | relayed |
-| `resources/*`, `prompts/*`, `completion/*`, `tasks/*`, anything else | JSON-RPC error `-32601`, not relayed |
-| Server → client `ping`, `roots/list`, `elicitation/create` | relayed |
-| Server → client `sampling/createMessage` and other requests | answered with `-32601` by the proxy |
-| Server notifications other than tools list changed, progress, message, cancelled | dropped |
-| Responses from the server to requests the proxy did not forward | dropped |
-| Batches, invalid JSON, duplicate keys, invalid ids, duplicate in-flight ids, lines > 16 MiB | refused with a JSON-RPC error, not relayed |
-| Downstream exits | pending requests get `-32603`; the proxy exits with status 1 |
-| Client closes stdin, or SIGTERM | downstream stdin closed, process terminated if needed; exit 0 |
+| Response to a forwarded request, `resultType` absent or `complete` | relayed (after filtering for `initialize`, `server/discover`, `tools/list`) |
+| Response with `resultType: "input_required"` | not relayed. `tools/call` gets an `isError` result; the input requests and `requestState` are dropped. |
+| Response with `resultType: "task"` or any other value | not relayed. `tools/call` gets an `isError` result saying the operation may still run downstream. |
+| `ping` request | relayed |
+| `roots/list`, `elicitation/create`, `sampling/createMessage`, any other request | answered with `-32601` by the proxy |
+| `notifications/tools/list_changed`, `progress`, `message`, `cancelled` | relayed |
+| other notifications | dropped |
+| responses to requests the proxy did not forward | dropped |
 
-Tested protocol versions: the handshake-era versions offered by the official Python SDK 2.3.0
-(`2025-11-25` and earlier) and the stateless `2026-07-28` lifecycle.
+**Transport and lifecycle**
+
+| Situation | Behavior |
+|---|---|
+| Batches, invalid JSON, duplicate keys, invalid ids, duplicate in-flight ids, lines > 16 MiB | refused with a JSON-RPC error, not relayed |
+| Downstream exits | pending requests get `-32603`, pending calls are recorded with outcome `unknown`, the proxy exits with status 1 |
+| Client closes stdin, or SIGTERM | downstream stdin closed, process terminated if needed, pending calls recorded as `unknown`; exit 0 |
+
+Not supported in 0.2.1 (by design, fail closed): multi-round-trip tool calls, task-augmented
+execution, elicitation, sampling, roots, resources, prompts, completions, subscriptions, and
+Streamable HTTP transport.
 
 ## Writing a downstream server for AgentTrust
 
