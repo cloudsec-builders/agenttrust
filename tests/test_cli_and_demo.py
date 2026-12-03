@@ -155,3 +155,22 @@ def test_example_policies_are_valid():
     assert files
     for f in files:
         validate_policy(load_policy_file(f))
+
+
+def test_revoke_all_and_recover_cli(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    policy = tmp_path / "p.json"
+    policy.write_text(cli("policy", "example", home=home, check=True).stdout)
+    mid = json.loads(cli("mandate", "issue", policy, "--json", home=home, check=True).stdout)["mandate_id"]
+    assert cli("revoke", home=home).returncode == 2
+    out = cli("revoke", "--all", "--reason", "incident", home=home, check=True).stdout
+    assert "issued at or before" in out and "not cancelled" in out
+    assert "revoked" in cli("mandate", "list", home=home, check=True).stdout
+    home.revocations_path.write_text("{ corrupt")
+    assert cli("doctor", home=home).returncode == 1
+    out = cli("init", "--recover-revocations", home=home, check=True).stdout
+    assert "recovered" in out
+    base = ["check", "--mandate", mid, "--agent", "claude-code", "--server", "demo-fs"]
+    r = cli(*base, "--tool", "read_file", "--arguments", '{"path":"README.md"}', home=home)
+    assert r.returncode == 3 and json.loads(r.stdout)["reason"] == "revoked"

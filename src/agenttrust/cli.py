@@ -32,7 +32,7 @@ def _print_json(value: Any) -> None:
 # ----------------------------------------------------------------- init
 def cmd_init(args: argparse.Namespace) -> int:
     home = _home(args)
-    actions = home.initialize(principal=args.principal)
+    actions = home.initialize(principal=args.principal, recover_revocations=args.recover_revocations)
     for a in actions:
         print(f"  {a}")
     print(f"AgentTrust home ready: {home.root}" + ("" if actions else " (already initialized)"))
@@ -137,12 +137,29 @@ def cmd_mandate_inspect(args: argparse.Namespace) -> int:
     return EXIT_OK if status.state != "invalid" else EXIT_ERROR
 
 
-def cmd_revoke(args: argparse.Namespace) -> int:
-    from .ops import revoke
+REVOCATION_EFFECT = (
+    "Effect: running proxies refuse every call of this mandate that has not been forwarded yet. "
+    "Operations already forwarded to the downstream server are not cancelled."
+)
 
+
+def cmd_revoke(args: argparse.Namespace) -> int:
+    from .ops import revoke, revoke_all
+
+    if args.all:
+        if args.mandate:
+            _err("give either a mandate or --all, not both")
+            return EXIT_INVALID
+        cutoff = revoke_all(_home(args), args.reason or "")
+        print(f"Revoked every mandate issued at or before {cutoff}.")
+        print(REVOCATION_EFFECT.replace("this mandate", "those mandates"))
+        return EXIT_OK
+    if not args.mandate:
+        _err("give a mandate id or file, or --all")
+        return EXIT_INVALID
     mandate_id, changed = revoke(_home(args), args.mandate, args.reason or "")
     print(f"{'Revoked' if changed else 'Already revoked'}: {mandate_id}")
-    print("Running proxies deny further calls under this mandate immediately.")
+    print(REVOCATION_EFFECT)
     return EXIT_OK
 
 
@@ -368,7 +385,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         revoked = RevocationStore(home.revocations_path).all()
         report("OK", f"revocation state readable ({len(revoked)} revoked)")
     except AgentTrustError as exc:
-        report("FAIL", f"{exc} (all tool calls will be denied)")
+        report(
+            "FAIL",
+            f"{exc} (all tool calls are denied; if it is corrupt, "
+            "'agenttrust init --recover-revocations' rebuilds it and revokes every existing mandate)",
+        )
     try:
         count, _ = DecisionLog(home.audit_path).verify()
         report("OK", f"decision log chain verified ({count} records)")
@@ -449,6 +470,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("init", help="create the local home, issuer key and state")
     s.add_argument("--principal", help="issuing principal name (default local:<user>@<host>)")
+    s.add_argument(
+        "--recover-revocations",
+        action="store_true",
+        help="replace a corrupt revocations.json; every mandate issued until now is revoked",
+    )
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("doctor", help="diagnose configuration, keys, mandates and logs")
@@ -479,12 +505,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_inspect)
     s = man.add_parser("revoke", help="revoke a mandate")
-    s.add_argument("mandate", help="mandate id or file")
+    s.add_argument("mandate", nargs="?", help="mandate id or file")
+    s.add_argument("--all", action="store_true", help="revoke every mandate issued until now")
     s.add_argument("--reason", default="")
     s.set_defaults(func=cmd_revoke)
 
     s = sub.add_parser("revoke", help="revoke a mandate (same as 'mandate revoke')")
-    s.add_argument("mandate")
+    s.add_argument("mandate", nargs="?", help="mandate id or file")
+    s.add_argument("--all", action="store_true", help="revoke every mandate issued until now")
     s.add_argument("--reason", default="")
     s.set_defaults(func=cmd_revoke)
 

@@ -207,10 +207,17 @@ class Home:
         self.write_config(cfg)
 
     # Initialization ----------------------------------------------------
-    def initialize(self, principal: str | None = None) -> list[str]:
+    def initialize(self, principal: str | None = None, *, recover_revocations: bool = False) -> list[str]:
         """Create the home directory, issuer key, trust store and empty state.
 
         Idempotent: existing keys and state are never overwritten.
+
+        Revocation state is only ever created *empty* for a brand-new home
+        (no trusted key existed before this call). For an existing home whose
+        ``revocations.json`` is missing (or corrupt, with
+        ``recover_revocations=True``), it is rebuilt in one atomic step that
+        revokes every mandate issued up to now; see RevocationStore.recover.
+
         Returns a list of human-readable actions taken.
         """
         from .revocation import RevocationStore
@@ -220,6 +227,7 @@ class Home:
         ensure_private_dir(self.root)
         for sub in ("keys", "trusted_keys", "mandates", "audit"):
             ensure_private_dir(self.root / sub)
+        brand_new = not any(self.trusted_keys_dir.glob("*.pub")) and not self.private_key_path.exists()
         if not self.config_path.exists():
             self.write_config({"issuer": {"principal": principal or default_principal()}, "servers": {}})
             actions.append(f"created {self.config_path}")
@@ -230,21 +238,17 @@ class Home:
             trusted.write_bytes(self.public_key_path.read_bytes())
             actions.append(f"generated issuer key {key.key_id}")
         store = RevocationStore(self.revocations_path)
-        if not self.revocations_path.exists():
-            store.initialize()
-            existing = [p.stem for p in self.iter_mandate_files()]
-            if existing:
-                # The previous revocation state is lost. Treat every existing
-                # mandate as revoked rather than silently re-enabling revoked ones.
-                for mandate_id in existing:
-                    store.revoke(
-                        mandate_id,
-                        reason="revocation state was missing at init; revoked conservatively",
-                        by="agenttrust init",
-                    )
-                actions.append(f"recreated {self.revocations_path} and revoked {len(existing)} existing mandate(s)")
-            else:
+        if brand_new and not any(self.mandates_dir.glob("*.json")):
+            if store.create_empty():
                 actions.append(f"created {self.revocations_path}")
+        elif not self.revocations_path.exists() or recover_revocations:
+            known = [p.stem for p in self.iter_mandate_files()]
+            cutoff = store.recover(known, reason="revocation state was missing or corrupt at init")
+            if cutoff:
+                actions.append(
+                    f"recovered {self.revocations_path}: every mandate issued at or before {cutoff} is revoked "
+                    f"({len(known)} listed); issue new mandates"
+                )
         return actions
 
     # Mandates ----------------------------------------------------------
