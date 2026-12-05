@@ -33,7 +33,9 @@ def _print_json(value: Any) -> None:
 # ----------------------------------------------------------------- init
 def cmd_init(args: argparse.Namespace) -> int:
     home = _home(args)
-    actions = home.initialize(principal=args.principal, recover_revocations=args.recover_revocations)
+    actions = home.initialize(
+        principal=args.principal, recover_revocations=args.recover_revocations, issuer_key=not args.no_issuer_key
+    )
     for a in actions:
         print(f"  {a}")
     print(f"AgentTrust home ready: {home.root}" + ("" if actions else " (already initialized)"))
@@ -65,7 +67,7 @@ def cmd_mandate_issue(args: argparse.Namespace) -> int:
 
     home = _home(args)
     policy = load_policy_file(pathlib.Path(args.policy))
-    signed, path = issue_mandate(home, policy, ttl=args.ttl)
+    signed, path = issue_mandate(home, policy, ttl=args.ttl, audience=args.audience)
     if args.json:
         _print_json(signed)
     else:
@@ -297,6 +299,47 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------- broker
+def cmd_issuer_trust(args: argparse.Namespace) -> int:
+    from .issuers import trust_issuer
+
+    scope = {
+        "principal": args.principal,
+        "agents": [a for a in args.agents.split(",") if a],
+        "servers": [x for x in args.servers.split(",") if x],
+        "max_ttl": args.max_ttl,
+    }
+    if args.not_after:
+        scope["not_after"] = args.not_after
+    key_id = trust_issuer(_home(args).root, pathlib.Path(args.public_key).read_bytes(), scope)
+    print(f"Trusted {key_id} for {scope['principal']}: agents {scope['agents']}, servers {scope['servers']}")
+    return EXIT_OK
+
+
+def cmd_remote(args: argparse.Namespace) -> int:
+    from .broker import remote
+    from .canonical import strict_loads
+
+    if args.sub == "info":
+        request: dict = {"op": "info"}
+    elif args.sub == "submit":
+        request = {"op": "submit", "mandate": strict_loads(pathlib.Path(args.mandate).read_bytes())}
+    elif args.all == bool(args.mandate_id):
+        _err("give a mandate id or --all")
+        return EXIT_INVALID
+    else:
+        request = {"op": "revoke", "all": True} if args.all else {"op": "revoke", "mandate_id": args.mandate_id}
+    try:
+        reply = remote(args.socket, request)
+    except OSError as exc:
+        _err(f"cannot reach the broker at {args.socket}: {exc}")
+        return EXIT_ERROR
+    if not reply.get("ok"):
+        _err(f"broker refused: {reply.get('error', 'no answer')}")
+        return EXIT_ERROR
+    _print_json({k: v for k, v in reply.items() if k != "ok"})
+    return EXIT_OK
+
+
 def cmd_broker(args: argparse.Namespace) -> int:
     from .broker import serve_socket
 
@@ -490,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace a corrupt revocations.json; every mandate issued until now is revoked",
     )
+    s.add_argument("--no-issuer-key", action="store_true", help="broker home: never hold an issuer private key")
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("doctor", help="diagnose configuration, keys, mandates and logs")
@@ -510,8 +554,36 @@ def build_parser() -> argparse.ArgumentParser:
     s = man.add_parser("issue", help="sign a policy file into a time-boxed mandate")
     s.add_argument("policy", help="policy file (.json or .toml)")
     s.add_argument("--ttl", default="1h", help="validity, e.g. 30m, 2h, 1d (max 30d; default 1h)")
+    s.add_argument("--audience", help="broker instance id the mandate is valid on (see 'agenttrust remote info')")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_issue)
+
+    iss = sub.add_parser("issuer", help="trusted issuer keys and their scopes").add_subparsers(
+        dest="sub", required=True
+    )
+    s = iss.add_parser("trust", help="trust a public key, limited to a scope")
+    s.add_argument("public_key", help="PEM file (the issuer's keys/issuer_ed25519.pub)")
+    s.add_argument("--principal", required=True, help="must equal the issuer's principal")
+    s.add_argument("--agents", required=True, help="comma-separated agents it may grant to")
+    s.add_argument("--servers", required=True, help="comma-separated server profiles it may grant on")
+    s.add_argument("--max-ttl", default="8h")
+    s.add_argument("--not-after", help="RFC 3339 time after which its mandates are refused")
+    s.set_defaults(func=cmd_issuer_trust)
+
+    rem = sub.add_parser("remote", help="one-shot broker operations over its socket").add_subparsers(
+        dest="sub", required=True
+    )
+    s = rem.add_parser("info", help="show the broker instance id (the audience to sign for)")
+    s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("submit", help="hand a signed mandate to the broker")
+    s.add_argument("mandate", help="mandate JSON file")
+    s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("revoke", help="revoke on the broker (append-only)")
+    s.add_argument("mandate_id", nargs="?")
+    s.add_argument("--all", action="store_true", help="every mandate issued until now")
+    s.set_defaults(func=cmd_remote)
+    for s in (rem.choices["info"], rem.choices["submit"], rem.choices["revoke"]):
+        s.add_argument("--socket", default=DEFAULT_SOCKET)
     s = man.add_parser("list", help="list mandates and their state")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_list)

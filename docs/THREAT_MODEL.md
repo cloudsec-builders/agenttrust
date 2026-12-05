@@ -48,11 +48,11 @@ usually runs as the same OS user, so this assumption rests on the agent runtime'
 | ID | Finding | Status in 0.2.1 | Evidence |
 |---|---|---|---|
 | AT-01 | Bypass through capabilities outside the proxy | **Not fixed** (out of scope for a proxy). Documented. Design in BROKER_ARCHITECTURE.md. | `tests/test_bypass_limitations.py` |
-| AT-02 | Secrets and keys readable by same-user agents | **Not fixed in `serve` mode.** In broker mode (B1, Linux) the agent runs as another OS user and cannot read keys, credentials, revocation state or broker memory. The broker owner still holds the issuer key (B3). | `tests/test_bypass_limitations.py`, `tools/boundary-checks/` |
+| AT-02 | Secrets and keys readable by same-user agents | **Not fixed in `serve` mode.** In broker mode (B1, B3; Linux) the agent runs as another OS user and cannot read credentials, revocation state, the trust store or broker memory. The issuer private key is not on the broker at all; it stays in the human's account. | `tests/test_bypass_limitations.py`, `tools/boundary-checks/` |
 | AT-03 | Protocol fields beyond name/arguments forwarded unchecked | **Fixed** (see "MCP coverage") | `tests/test_mcp_coverage.py` |
 | AT-04 | Revocation timing unspecified | **Fixed and specified** (see "When revocation takes effect") | `tests/test_revocation_timing.py` |
 | AT-05 | Revocation recovery published an intermediate permissive state | **Fixed** | `tests/test_revocation_recovery.py` |
-| AT-06 | Identity is configuration, issuer scope unlimited | **Not fixed.** Design in BROKER_ARCHITECTURE.md. | — |
+| AT-06 | Identity is configuration, issuer scope unlimited | **Fixed in broker mode** (B1, B3): identity from the kernel peer uid; issuer scopes (principal, agents, servers, max TTL, not-after) and audience binding to the broker instance. `serve` mode: scopes enforced when configured; identity still configuration. | `tests/test_broker.py`, `tests/test_issuers.py`, `tools/boundary-checks/broker_isolation.sh` |
 | AT-07 | Downstream server identity and tool definitions not pinned | **Not fixed.** Design in BROKER_ARCHITECTURE.md. Partial: task-only tools hidden. | — |
 | AT-08 | Server-to-client interactions and prompt injection | **Partially fixed.** All server-initiated requests except `ping` are refused, client capabilities are hidden, `input_required` is not relayed. Tool descriptions and `instructions` are still relayed (prompt-injection vector). | `tests/test_mcp_coverage.py` |
 | AT-09 | Replay, operation identity, idempotency | **Not fixed.** Calls now carry a `call_id` in the log, but not downstream. Design in BROKER_ARCHITECTURE.md. | — |

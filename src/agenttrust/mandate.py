@@ -42,9 +42,11 @@ TOP_LEVEL_KEYS = {
     "not_before",
     "expires_at",
     "rules",
+    "audience",
     "signature",
 }
-REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature"}
+# audience (optional): the broker instance a mandate is valid on; brokers require it.
+REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature", "audience"}
 SUBJECT_KEYS = {"agent", "session"}
 RULE_KEYS = {"effect", "tool", "arguments", "additional_arguments", "description"}
 
@@ -87,6 +89,7 @@ class Mandate:
     rules: tuple[Rule, ...]
     signature: dict[str, Any] | None
     raw: dict[str, Any] = dataclasses.field(repr=False, compare=False)
+    audience: str | None = None
 
     def allowed_tools(self) -> set[str]:
         """Tools with at least one allow rule and no unconditional deny."""
@@ -234,6 +237,7 @@ def parse_mandate(raw: Any) -> Mandate:
     signature = raw.get("signature")
     if signature is not None and not isinstance(signature, dict):
         raise PolicyError("signature must be an object")
+    audience = _require_str(raw, "audience", pattern=_ID, max_len=128) if "audience" in raw else None
 
     return Mandate(
         mandate_id=mandate_id,
@@ -248,6 +252,7 @@ def parse_mandate(raw: Any) -> Mandate:
         rules=rules,
         signature=signature,
         raw=raw,
+        audience=audience,
     )
 
 
@@ -259,6 +264,7 @@ def build_mandate(
     issued_at: dt.datetime,
     not_before: dt.datetime,
     expires_at: dt.datetime,
+    audience: str | None = None,
 ) -> dict[str, Any]:
     """Turn a policy file (subject, server, purpose, rules) into an unsigned mandate.
 
@@ -283,6 +289,8 @@ def build_mandate(
         "expires_at": format_time(expires_at),
         "rules": policy.get("rules"),
     }
+    if audience is not None:
+        doc["audience"] = audience
     parse_mandate(doc)  # validate before anything is signed
     # Round-trip through canonical JSON so only plain JSON types remain.
     return json.loads(canonical_dumps(doc))

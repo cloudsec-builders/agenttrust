@@ -40,8 +40,11 @@ agenttrust demo run                      # end-to-end check, ~4 s
 6. No LLM call, network call or telemetry in the decision path. No new runtime dependencies without
    a strong reason. Crypto only through `cryptography`.
 7. Never log raw tool arguments, results or credentials. Agent-facing messages use fixed templates.
-8. Revocation state is only ever replaced by a complete, validated document, atomically.
-9. Never use real credentials or real cloud resources in tests or examples.
+8. Revocation state is only ever replaced by a complete, validated document, atomically, with a
+   higher `sequence`. No interface may remove a revocation.
+9. A broker never holds an issuer private key, and only uses mandates bound to its instance id and
+   signed by a scoped issuer.
+10. Never use real credentials or real cloud resources in tests or examples.
 
 ## Conventions
 

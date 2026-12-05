@@ -42,10 +42,12 @@ from .audit import DecisionLog
 from .canonical import strict_loads
 from .config import Home
 from .errors import AgentTrustError, ConfigError
+from .fsutil import write_private_file
 from .mcp.proxy import McpProxy
-from .service import Authorizer, TrustedContext, find_current_mandate
+from .revocation import RevocationStore
+from .service import Authorizer, TrustedContext, find_current_mandate, load_verified_mandate
 
-MAX_HELLO = 4096
+MAX_HELLO = 1024 * 1024  # a submitted mandate travels in the hello line
 HELLO_TIMEOUT = 10.0
 
 
@@ -74,15 +76,27 @@ class ClientGrant:
     servers: frozenset[str]
 
 
-def load_grants(home: Home) -> list[ClientGrant]:
+def _broker_doc(home: Home) -> dict[str, Any]:
     path = home.root / "broker.toml"
     try:
         with open(path, "rb") as fh:
-            doc = tomllib.load(fh)
+            return tomllib.load(fh)
     except FileNotFoundError as exc:
         raise ConfigError(f"{path} not found: map client uids to agents first") from exc
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"cannot parse {path}: {exc}") from exc
+
+
+def load_revokers(home: Home) -> set[int]:
+    """Uids allowed to revoke over the socket: every mapped client plus `revokers = [...]`."""
+    extra = _broker_doc(home).get("revokers", [])
+    if not isinstance(extra, list) or not all(isinstance(u, int) and not isinstance(u, bool) for u in extra):
+        raise ConfigError("broker.toml revokers must be a list of uids")
+    return set(extra) | {g.uid for g in load_grants(home)}
+
+
+def load_grants(home: Home) -> list[ClientGrant]:
+    doc = _broker_doc(home)
     grants = []
     for i, c in enumerate(doc.get("clients", [])):
         uid, agent, servers = c.get("uid"), c.get("agent"), c.get("servers")
@@ -125,10 +139,62 @@ def _send_line(out: IO[bytes], obj: dict[str, Any]) -> None:
     out.flush()
 
 
+def admin_op(home: Home, uid: int, hello: dict[str, Any]) -> dict[str, Any]:
+    """One-shot operations. There is deliberately no operation that removes a revocation."""
+    op = hello["op"]
+    if op == "info":
+        if set(hello) != {"op"}:
+            raise BrokerError("info takes no arguments")
+        return {"ok": True, "instance_id": home.instance_id()}
+    if op == "submit":
+        if set(hello) != {"op", "mandate"} or not isinstance(hello["mandate"], dict):
+            raise BrokerError('submit needs {"op": "submit", "mandate": {...}}')
+        return {"ok": True, **submit_mandate(home, hello["mandate"])}
+    if op == "revoke":
+        if uid not in load_revokers(home):
+            raise BrokerError(f"uid {uid} may not revoke")
+        if set(hello) == {"op", "all"} and hello["all"] is True:
+            return {
+                "ok": True,
+                "revoked_issued_before": RevocationStore(home.revocations_path).revoke_all_issued_before(),
+            }
+        mandate_id = hello.get("mandate_id")
+        if set(hello) != {"op", "mandate_id"} or not isinstance(mandate_id, str):
+            raise BrokerError('revoke needs {"op": "revoke", "mandate_id": str} or {"op": "revoke", "all": true}')
+        home.mandate_path(mandate_id)  # validates the id
+        RevocationStore(home.revocations_path).revoke(
+            mandate_id, reason="revoked over the broker socket", by=f"uid:{uid}"
+        )
+        return {"ok": True, "mandate_id": mandate_id}
+    raise BrokerError(f"unknown operation {str(op)[:32]!r}")
+
+
+def submit_mandate(home: Home, mandate: dict[str, Any]) -> dict[str, Any]:
+    """Store a mandate only if a scoped, trusted issuer signed it for this broker."""
+    mandate_id = mandate.get("mandate_id")
+    if not isinstance(mandate_id, str):
+        raise BrokerError("mandate_id missing")
+    target = home.mandate_path(mandate_id)
+    body = (json.dumps(mandate, indent=2, sort_keys=True) + "\n").encode()
+    tmp = home.mandates_dir / f".submit-{os.getpid()}-{threading.get_ident()}.tmp"
+    write_private_file(tmp, body)
+    try:
+        m = load_verified_mandate(tmp, home.trusted_keys_dir, audience=home.instance_id(), require_scope=True)
+        if target.exists():
+            if target.read_bytes() != body:
+                raise BrokerError(f"a different mandate {mandate_id} already exists; mandates are immutable")
+        else:
+            os.link(tmp, target)  # fails if it appeared meanwhile: never overwrite
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"mandate_id": m.mandate_id, "agent": m.agent, "server": m.server, "expires_at": m.raw["expires_at"]}
+
+
 def handle_connection(home: Home, conn: socket.socket) -> None:
     rfile, wfile = conn.makefile("rb"), conn.makefile("wb")
     log = DecisionLog(home.audit_path)
     uid: int | None = None
+    op = "connect"
     try:
         uid, pid = peer_credentials(conn)
         conn.settimeout(HELLO_TIMEOUT)
@@ -137,17 +203,31 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
         if not line or len(line) > MAX_HELLO:
             raise BrokerError("missing or oversized hello")
         hello = strict_loads(line)
+        if isinstance(hello, dict) and "op" in hello:
+            op = str(hello["op"])[:32]
+            reply = admin_op(home, uid, hello)
+            with contextlib.suppress(AgentTrustError):
+                log.append(
+                    {
+                        "event": "broker_op",
+                        "op": op,
+                        "peer_uid": uid,
+                        **{k: v for k, v in reply.items() if k in ("mandate_id", "revoked_issued_before")},
+                    }
+                )
+            _send_line(wfile, reply)
+            conn.close()
+            return
         if not isinstance(hello, dict) or set(hello) - {"server", "agent"}:
-            raise BrokerError('hello must be {"server": str, "agent": str (optional)}')
+            raise BrokerError('hello must be {"server": str, "agent": str (optional)} or {"op": ...}')
         agent = select_identity(load_grants(home), uid, hello.get("server"), hello.get("agent"))
         server = hello["server"]
         profile = home.server(server)
-        authorizer = Authorizer.from_home(
-            home, find_current_mandate(home, agent, server), TrustedContext(agent, server)
-        )
+        mandate_path = find_current_mandate(home, agent, server, broker=True)
+        authorizer = Authorizer.from_home(home, mandate_path, TrustedContext(agent, server))
     except (AgentTrustError, OSError, ValueError) as exc:
         with contextlib.suppress(AgentTrustError):
-            log.append({"event": "broker_refused", "peer_uid": uid, "detail": str(exc)[:300]})
+            log.append({"event": "broker_refused", "op": op, "peer_uid": uid, "detail": str(exc)[:300]})
         with contextlib.suppress(OSError):
             _send_line(wfile, {"error": str(exc)[:300]})
         conn.close()
@@ -226,3 +306,15 @@ def connect(path: str, server: str, agent: str | None) -> int:
         out.write(chunk)
         out.flush()
     return 0
+
+
+def remote(path: str, request: dict[str, Any]) -> dict[str, Any]:
+    """Send one operation to the broker and return its JSON answer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.connect(path)
+        conn.sendall((json.dumps(request) + "\n").encode())
+        line = conn.makefile("rb").readline(MAX_HELLO)
+    try:
+        return json.loads(line or b"{}")
+    except ValueError:
+        return {"error": "malformed answer from broker"}
