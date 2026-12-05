@@ -19,6 +19,8 @@ agenttrust demo run                      # end-to-end check, ~4 s
 - `src/agenttrust/service.py`: `Authorizer`. The only place that turns errors into denials.
 - `src/agenttrust/mcp/proxy.py`: the enforcement boundary. Protocol changes need tests in
   `tests/test_proxy.py` (real processes) and, if lifecycle-related, `tests/test_sdk_interop.py`.
+- `src/agenttrust/broker.py`: broker socket, peer credentials, uid->agent mapping. Cross-user
+  behavior is tested by `tools/boundary-checks/broker_isolation.sh` (CI job `broker-isolation`).
 - `src/agenttrust/legacy.py`: frozen version 1 behavior. Do not change it.
 - `docs/THREAT_MODEL.md`: update it whenever a guarantee or limitation changes. Never document a
   guarantee without a test that substantiates it.
@@ -28,7 +30,8 @@ agenttrust demo run                      # end-to-end check, ~4 s
 
 1. Fail closed: any exception, unreadable state or unwritable log means deny. Never forward a
    `tools/call` that was not explicitly allowed.
-2. Identity and server binding come from the `serve` command line, never from MCP messages.
+2. Identity and server binding come from the `serve` command line or, in broker mode, from the
+   kernel-reported peer uid mapped in `broker.toml`; never from MCP messages or the client hello.
 3. The forwarded message is the exact object that was evaluated, rebuilt from allowlisted fields.
    New MCP fields or features are refused until explicitly supported and tested.
 4. Every `tools/call` goes authorize -> confirm_forward -> outcome. Never present an allow as

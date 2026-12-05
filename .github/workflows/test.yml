@@ -68,3 +68,18 @@ jobs:
       - run: python -m pip install . pytest
       - run: python -m pytest -q
       - run: agenttrust demo run --quiet
+
+  broker-isolation:
+    # B1 acceptance: broker, agent and intruder as three Linux users, broker under systemd.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install system-wide
+        run: |
+          sudo "$(command -v python)" -m venv /opt/agenttrust/venv
+          sudo /opt/agenttrust/venv/bin/pip install -q .
+      - name: Three-user isolation checks (systemd)
+        run: sudo AT_MODE=systemd sh tools/boundary-checks/broker_isolation.sh
