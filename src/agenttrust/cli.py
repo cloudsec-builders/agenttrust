@@ -218,9 +218,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------- server
 def cmd_server_add(args: argparse.Namespace) -> int:
     home = _home(args)
-    command = list(args.command)
-    if command and command[0] == "--":
-        command = command[1:]
+    command = args.server_command
     if not command:
         _err("give the downstream server command after '--'")
         return EXIT_INVALID
@@ -653,9 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--inherit-env", action="store_true", help="pass the full environment (default: minimal)")
     s.add_argument("--cwd")
     s.add_argument("--pin", action="append", help="file whose SHA-256 must match before every launch (repeatable)")
-    # nargs="*" (not REMAINDER): options after NAME still parse; everything after "--" is the command.
-    s.add_argument("command", nargs="*")
-    s.set_defaults(func=cmd_server_add)
+    s.set_defaults(func=cmd_server_add, server_command=[])  # the command comes after "--", see main()
     s = srv.add_parser("list", help="list server profiles")
     s.set_defaults(func=cmd_server_list)
 
@@ -720,7 +716,18 @@ def main(argv: list[str] | None = None) -> int:
     from .errors import AgentTrustError
 
     parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # `server add NAME [options] -- CMD ARGS`: split the server's command off before argparse, whose
+    # handling of positionals around "--" differs between Python versions.
+    server_command = None
+    if "--" in argv:
+        cut = argv.index("--")
+        argv, server_command = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)
+    if server_command is not None:
+        if args.func is not cmd_server_add:
+            parser.error("'--' is only used by 'server add NAME [options] -- COMMAND ARGS'")
+        args.server_command = server_command
     try:
         return args.func(args)
     except AgentTrustError as exc:
