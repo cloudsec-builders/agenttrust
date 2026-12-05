@@ -31,6 +31,17 @@ All notable changes to this project are documented here. The format follows
   - A tool whose definition changed is hidden and denied, and pinned tools must be listed before
     they can be called.
 
+- **Tools host (0.3.0 milestone B2):**
+  - `agenttrust host` runs downstream servers as a separate unprivileged user, holds their
+    credentials, and accepts only the broker's uid. The broker reaches it with
+    `agenttrust connect`.
+  - `server add --pin FILE` checks SHA-256 hashes before every launch.
+  - `packaging/systemd/agenttrust-tools.service`.
+
+### Fixed
+- `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
+  as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.
+
 ### Changed
 - Brokers only use mandates that carry their `audience` and are signed by a scoped issuer.
   Mandates issued for B1 must be re-issued.

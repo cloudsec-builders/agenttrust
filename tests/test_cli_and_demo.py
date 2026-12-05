@@ -174,3 +174,30 @@ def test_revoke_all_and_recover_cli(tmp_path):
     base = ["check", "--mandate", mid, "--agent", "claude-code", "--server", "demo-fs"]
     r = cli(*base, "--tool", "read_file", "--arguments", '{"path":"README.md"}', home=home)
     assert r.returncode == 3 and json.loads(r.stdout)["reason"] == "revoked"
+
+
+def test_server_add_options_after_name(tmp_path):
+    # Regression: argparse.REMAINDER used to swallow options given after NAME (README's own example).
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    pinned = tmp_path / "srv.py"
+    pinned.write_text("print(1)\n")
+    cli(
+        "server",
+        "add",
+        "gh",
+        "--env",
+        "TOKEN=synthetic",
+        "--pin",
+        pinned,
+        "--",
+        "python3",
+        "-m",
+        "srv",
+        "--flag",
+        home=home,
+        check=True,
+    )
+    prof = home.server("gh")
+    assert prof.command == "python3" and prof.args == ("-m", "srv", "--flag")
+    assert prof.env == {"TOKEN": "synthetic"} and str(pinned.resolve()) in prof.pins

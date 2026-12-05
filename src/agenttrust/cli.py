@@ -231,7 +231,9 @@ def cmd_server_add(args: argparse.Namespace) -> int:
             _err(f"--env expects KEY=VALUE, got {item!r}")
             return EXIT_INVALID
         env[key] = value
-    home.add_server(args.name, command[0], command[1:], env=env, inherit_env=args.inherit_env, cwd=args.cwd)
+    home.add_server(
+        args.name, command[0], command[1:], env=env, inherit_env=args.inherit_env, cwd=args.cwd, pins=args.pin
+    )
     print(f"Server profile {args.name!r} saved in {home.config_path}")
     if env:
         print("  Its environment values are stored in that file (0600). Prefer short-lived credentials.")
@@ -254,6 +256,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     home = _home(args)
     try:
         profile = home.server(args.server)
+        argv = profile.argv()
         path = (
             home.resolve_mandate_file(args.mandate)
             if args.mandate
@@ -283,7 +286,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         f"(expires {m.raw['expires_at']})",
         file=sys.stderr,
     )
-    proxy = McpProxy(authorizer, [profile.command, *profile.args], env=profile.process_env(), cwd=profile.cwd)
+    proxy = McpProxy(authorizer, argv, env=profile.process_env(), cwd=profile.cwd)
     import signal
 
     for name in ("SIGTERM", "SIGHUP"):
@@ -356,6 +359,16 @@ def cmd_broker(args: argparse.Namespace) -> int:
     from .broker import serve_socket
 
     serve_socket(_home(args), pathlib.Path(args.socket))
+    return EXIT_OK
+
+
+def cmd_host(args: argparse.Namespace) -> int:
+    import pwd
+
+    from .broker import serve_host
+
+    uids = {int(u) if u.isdigit() else pwd.getpwnam(u).pw_uid for u in args.allow_user or []}
+    serve_host(_home(args), pathlib.Path(args.socket), uids)
     return EXIT_OK
 
 
@@ -639,7 +652,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--env", action="append", help="KEY=VALUE passed only to the downstream server")
     s.add_argument("--inherit-env", action="store_true", help="pass the full environment (default: minimal)")
     s.add_argument("--cwd")
-    s.add_argument("command", nargs=argparse.REMAINDER)
+    s.add_argument("--pin", action="append", help="file whose SHA-256 must match before every launch (repeatable)")
+    # nargs="*" (not REMAINDER): options after NAME still parse; everything after "--" is the command.
+    s.add_argument("command", nargs="*")
     s.set_defaults(func=cmd_server_add)
     s = srv.add_parser("list", help="list server profiles")
     s.set_defaults(func=cmd_server_list)
@@ -654,6 +669,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("broker", help="run the isolated broker on a Unix socket (as a dedicated OS user)")
     s.add_argument("--socket", default=DEFAULT_SOCKET)
     s.set_defaults(func=cmd_broker)
+
+    s = sub.add_parser("host", help="run downstream servers as this (tools) user, for the broker only")
+    s.add_argument("--socket", default="/run/agenttrust-tools/tools.sock")
+    s.add_argument("--allow-user", action="append", help="user name or uid allowed to connect (the broker)")
+    s.set_defaults(func=cmd_host)
 
     s = sub.add_parser("connect", help="stdio MCP shim to the broker (launched by the MCP client)")
     s.add_argument("--socket", default=DEFAULT_SOCKET)

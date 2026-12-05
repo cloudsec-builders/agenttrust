@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **B1, B3, B4 implemented, B2 and B5–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1–B4 implemented (Linux validated), B5–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
@@ -333,12 +333,55 @@ Tested in `tests/test_tool_pinning.py`: the rug pull hides `echo` and denies it 
 tools keep working; a call before listing is denied; `list_changed` requires re-listing. B4 is
 not an OS boundary, so it adds no boundary script.
 
-## 9. Implementation plan (0.3.0)
+## 9. B2: tools host, credential separation, executable pinning (implemented)
+
+**Design change.** The plan said the broker would launch downstream servers as a tools user. A
+non-root process can only do that with `CAP_SETUID`, which also allows `setuid(0)`: a compromised
+broker would become nearly root. Instead, a second unprivileged service, `agenttrust host`, runs
+as `agenttrust-tools`. It:
+
+- holds the server profiles and their credentials (its own home, 0700);
+- accepts connections only from the broker's uid (kernel peer credentials, as in B1);
+- launches the requested server with the socket as its stdin/stdout.
+
+The broker's profile for that server is the ordinary shim
+(`agenttrust connect --socket /run/agenttrust-tools/tools.sock --server NAME`), so the proxy code
+is unchanged. Neither process holds any privilege, and the broker never sees the credentials.
+
+```bash
+sudo useradd --system --create-home agenttrust-tools
+sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home init --no-issuer-key
+sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home server add github \
+  --env GITHUB_TOKEN=... --pin /usr/local/bin/github-mcp-server -- /usr/local/bin/github-mcp-server stdio
+sudo -u agenttrust agenttrust --home /var/lib/agenttrust/home server add github \
+  -- /opt/agenttrust/venv/bin/agenttrust connect --socket /run/agenttrust-tools/tools.sock --server github
+sudo cp packaging/systemd/agenttrust-tools.service /etc/systemd/system/
+sudo systemctl enable --now agenttrust-tools
+```
+
+**Executable pinning:** `server add --pin FILE` (repeatable) records the SHA-256 of each file. The
+files are checked before every launch, in the host, the broker and `serve`, and any change refuses
+the launch. For interpreted servers, pin the script or package files, not just the interpreter.
+Pinned files must not be writable by the tools user or the agent; otherwise there is a window
+between the check and the launch.
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, now with five users (adds
+`agenttrust-tools`). Run locally in a Debian container on 2026-12-05, all 29 checks passed:
+
+- the server credential is only in the tools home;
+- neither the broker nor the agent can read it, or the running server's environment;
+- the downstream server runs as `agenttrust-tools`;
+- the agent cannot bypass the broker by connecting to the tools host;
+- the tools user cannot read broker state or add a trusted key;
+- a tampered pinned file refuses the launch (confirmed by the host's log, not just by the failed
+  session).
+
+## 10. Implementation plan (0.3.0)
 
 | Milestone | Content | Acceptance tests |
 |---|---|---|
 | B1 Broker core (Linux) — **done** | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
-| B2 Credentials and tools user | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
+| B2 Credentials and tools user — **done** (as a separate tools host, see section 9) | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
 | B3 Revocation and issuer scope — **done** | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
 | B4 Tool pinning — **done** (trusted descriptions dropped: pinning already guarantees the approved text) | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
@@ -348,7 +391,7 @@ not an OS boundary, so it adds no boundary script.
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 
-## 10. What 0.3.0 will still not do
+## 11. What 0.3.0 will still not do
 
 - Protect resources the agent user can reach without the broker (its own files, unauthenticated
   network services, other MCP servers).

@@ -231,6 +231,7 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
         agent = select_identity(load_grants(home), uid, hello.get("server"), hello.get("agent"))
         server = hello["server"]
         profile = home.server(server)
+        argv = profile.argv()  # pinned files checked before anything is promised to the client
         mandate_path = find_current_mandate(home, agent, server, broker=True)
         authorizer = Authorizer.from_home(home, mandate_path, TrustedContext(agent, server))
     except (AgentTrustError, OSError, ValueError) as exc:
@@ -245,7 +246,7 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
     _send_line(wfile, {"ok": True, "agent": agent, "server": server, "mandate_id": authorizer.mandate.mandate_id})
     proxy = McpProxy(
         authorizer,
-        [profile.command, *profile.args],
+        argv,
         env=profile.process_env(),
         cwd=profile.cwd,
         client_in=rfile,
@@ -260,6 +261,10 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
 def serve_socket(home: Home, path: pathlib.Path) -> None:
     """Accept connections forever, one proxy thread per connection."""
     load_grants(home)  # refuse to start without a valid mapping
+    _accept_forever(path, "broker", lambda conn: handle_connection(home, conn))
+
+
+def _accept_forever(path: pathlib.Path, label: str, handler: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
         if not stat.S_ISSOCK(os.lstat(path).st_mode):
@@ -270,10 +275,72 @@ def serve_socket(home: Home, path: pathlib.Path) -> None:
     # Anyone may connect; authorization is the kernel-reported uid, checked per connection.
     os.chmod(path, 0o666)  # noqa: S103 - access control is the per-connection peer uid check
     listener.listen(16)
-    print(f"[agenttrust] broker listening on {path}", file=sys.stderr, flush=True)
+    print(f"[agenttrust] {label} listening on {path}", file=sys.stderr, flush=True)
     while True:
         conn, _ = listener.accept()
-        threading.Thread(target=handle_connection, args=(home, conn), daemon=True).start()
+        threading.Thread(target=handler, args=(conn,), daemon=True).start()
+
+
+# ------------------------------------------------------------- tools host (B2)
+def serve_host(home: Home, path: pathlib.Path, allowed_uids: set[int]) -> None:
+    """Run downstream servers as this (tools) user for the broker only.
+
+    Holds the server profiles and their credentials; the broker never sees them.
+    The broker reaches it with its ordinary `agenttrust connect --socket <this> --server X` profile.
+    """
+    if not allowed_uids:
+        raise BrokerError("the tools host needs at least one allowed uid (the broker)")
+    home.servers()  # refuse to start on a broken config
+    _accept_forever(path, "tools host", lambda conn: handle_host_connection(home, conn, allowed_uids))
+
+
+def _recv_line(conn: socket.socket) -> bytes:
+    """Read the hello byte by byte: nothing may be read ahead, the socket becomes the server's stdio."""
+    line = b""
+    while not line.endswith(b"\n"):
+        b = conn.recv(1)
+        if not b or len(line) >= 4096:
+            raise BrokerError("missing or oversized hello")
+        line += b
+    return line
+
+
+def handle_host_connection(home: Home, conn: socket.socket, allowed_uids: set[int]) -> None:
+    import subprocess
+
+    try:
+        uid, _ = peer_credentials(conn)
+        if uid not in allowed_uids:
+            raise BrokerError(f"uid {uid} is not allowed to reach the tools host")
+        conn.settimeout(HELLO_TIMEOUT)
+        hello = strict_loads(_recv_line(conn))
+        conn.settimeout(None)  # back to blocking before the fd is handed to the server
+        if not isinstance(hello, dict) or set(hello) != {"server"} or not isinstance(hello["server"], str):
+            raise BrokerError('hello must be {"server": str}')
+        profile = home.server(hello["server"])
+        argv = profile.argv()
+    except (AgentTrustError, OSError, ValueError) as exc:
+        print(f"[agenttrust] tools host refused: {exc}", file=sys.stderr, flush=True)
+        with contextlib.suppress(OSError):
+            conn.sendall((json.dumps({"error": str(exc)[:300]}) + "\n").encode())
+        conn.close()
+        return
+    conn.sendall(
+        (json.dumps({"ok": True, "agent": "tools-host", "server": profile.name, "mandate_id": "-"}) + "\n").encode()
+    )
+    try:
+        proc = subprocess.Popen(
+            argv, stdin=conn.fileno(), stdout=conn.fileno(), env=profile.process_env(), cwd=profile.cwd
+        )
+    except OSError as exc:
+        print(f"[agenttrust] tools host cannot start {profile.name!r}: {exc}", file=sys.stderr, flush=True)
+        conn.close()
+        return
+    print(
+        f"[agenttrust] tools host started {profile.name!r} (pid {proc.pid}) for uid {uid}", file=sys.stderr, flush=True
+    )
+    conn.close()  # the server holds its own copy of the socket
+    proc.wait()
 
 
 def connect(path: str, server: str, agent: str | None) -> int:

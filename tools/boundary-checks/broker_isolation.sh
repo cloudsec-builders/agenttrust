@@ -1,12 +1,13 @@
 #!/bin/sh
-# Broker acceptance test (milestones B1 + B3) with four Linux users:
-#   agenttrust  broker; owns the state, holds NO issuer private key
-#   alice       human issuer; her key lives in her own account
-#   agent1      the agent, mapped in broker.toml
-#   intruder    an unmapped local user
+# Broker acceptance test (milestones B1, B2, B3) with five Linux users:
+#   agenttrust        broker; policy, mandates, revocations, log; NO issuer key, NO server credentials
+#   agenttrust-tools  tools host; runs the downstream servers and holds their credentials
+#   alice             human issuer; her key lives in her own account
+#   agent1            the agent, mapped in broker.toml
+#   intruder          an unmapped local user
 # Needs root, Linux, and the package installed at $AT (default /opt/agenttrust/venv/bin/agenttrust).
-#   AT_MODE=plain   (default) start the broker with runuser, e.g. in a container
-#   AT_MODE=systemd start it with packaging/systemd/agenttrustd.service (CI runner)
+#   AT_MODE=plain   (default) start both services with runuser, e.g. in a container
+#   AT_MODE=systemd start them with packaging/systemd/*.service (CI runner)
 # Synthetic data only. Exits 1 if any check fails.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
@@ -14,37 +15,54 @@ PY=$(dirname "$AT")/python
 MODE=${AT_MODE:-plain}
 ROOT=/var/lib/agenttrust
 H=$ROOT/home
+TROOT=/var/lib/agenttrust-tools
+TH=$TROOT/home
+WS=/srv/agenttrust-ws
 SOCK=/run/agenttrust/agent.sock
+TSOCK=/run/agenttrust-tools/tools.sock
+SECRET=synthetic-b2-credential-7d41
+FS=$("$PY" -c "import agenttrust.demo.fs_server as m; print(m.__file__)")
 fails=0
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
 as() { u=$1; shift; runuser -u "$u" -- "$@"; }
 json_field() { "$PY" -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
+host_log() { if [ "$MODE" = systemd ]; then journalctl -u agenttrust-tools --no-pager; else cat /tmp/host.log; fi; }
+wait_sock() { for _ in $(seq 50); do [ -S "$1" ] && return 0; sleep 0.2; done; return 1; }
 
-for u in agenttrust alice agent1 intruder; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
+for u in agenttrust agenttrust-tools alice agent1 intruder; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
 umask 022
 
-# --- broker side: key-less home, demo server, uid mapping -------------------------------
-mkdir -p $ROOT/ws/src $ROOT/ws/notes
-printf '# Demo project\n' > $ROOT/ws/README.md
-printf 'print("hello")\n' > $ROOT/ws/src/app.py
-printf -- '- [ ] docs\n' > $ROOT/ws/notes/TODO.md
-chown -R agenttrust:agenttrust $ROOT && chmod 700 $ROOT
+# --- tools side: workspace, server profile with credential and executable pin ------------
+mkdir -p $WS/src $WS/notes $TROOT
+printf '# Demo project\n' > $WS/README.md
+printf 'print("hello")\n' > $WS/src/app.py
+printf -- '- [ ] docs\n' > $WS/notes/TODO.md
+chown -R agenttrust-tools:agenttrust-tools $WS $TROOT && chmod 700 $WS $TROOT
+as agenttrust-tools "$AT" --home $TH init --no-issuer-key >/dev/null || { echo "tools init failed"; exit 1; }
+as agenttrust-tools "$AT" --home $TH server add demo-fs --env DEMO_TOKEN=$SECRET --pin "$FS" \
+  -- "$PY" -m agenttrust.demo.fs_server --root $WS >/dev/null || { echo "tools profile failed"; exit 1; }
+
+# --- broker side: key-less home; its demo-fs profile only reaches the tools host ----------
+mkdir -p $ROOT && chown agenttrust:agenttrust $ROOT && chmod 700 $ROOT
 as agenttrust "$AT" --home $H init --no-issuer-key >/dev/null || { echo "broker init failed"; exit 1; }
-as agenttrust "$AT" --home $H server add demo-fs -- "$PY" -m agenttrust.demo.fs_server --root $ROOT/ws >/dev/null
+as agenttrust "$AT" --home $H server add demo-fs -- "$AT" connect --socket $TSOCK --server demo-fs >/dev/null
 printf 'revokers = [%s]\n\n[[clients]]\nuid = %s\nagent = "claude-code"\nservers = ["demo-fs"]\n' \
   "$(id -u alice)" "$(id -u agent1)" > /tmp/broker.toml
 install -o agenttrust -g agenttrust -m 600 /tmp/broker.toml $H/broker.toml && rm /tmp/broker.toml
 
 if [ "$MODE" = systemd ]; then
-  cp "$(dirname "$0")/../../packaging/systemd/agenttrustd.service" /etc/systemd/system/
-  systemctl daemon-reload && systemctl start agenttrustd
+  cp "$(dirname "$0")"/../../packaging/systemd/*.service /etc/systemd/system/
+  systemctl daemon-reload && systemctl start agenttrust-tools agenttrustd
 else
-  mkdir -p /run/agenttrust && chown agenttrust /run/agenttrust && chmod 755 /run/agenttrust
+  mkdir -p /run/agenttrust /run/agenttrust-tools && chmod 755 /run/agenttrust /run/agenttrust-tools
+  chown agenttrust /run/agenttrust && chown agenttrust-tools /run/agenttrust-tools
+  runuser -u agenttrust-tools -- "$AT" --home $TH host --socket $TSOCK --allow-user agenttrust 2>/tmp/host.log &
   runuser -u agenttrust -- "$AT" --home $H broker --socket $SOCK 2>/tmp/broker.log &
 fi
-for _ in $(seq 50); do [ -S $SOCK ] && break; sleep 0.2; done
-[ -S $SOCK ] || { echo "broker did not start"; [ "$MODE" = systemd ] && journalctl -u agenttrustd --no-pager | tail; exit 1; }
+wait_sock $TSOCK && wait_sock $SOCK || {
+  echo "services did not start"; [ "$MODE" = systemd ] && journalctl -u agenttrust-tools -u agenttrustd --no-pager | tail
+  cat /tmp/host.log /tmp/broker.log 2>/dev/null; exit 1; }
 BPID=$(pgrep -u agenttrust -f "agenttrust.*broker" | head -1)
 
 # --- alice issues in her own account and submits over the socket ------------------------
@@ -62,9 +80,10 @@ chmod 644 /tmp/m.json /tmp/m-other.json
 MID=$(json_field mandate_id < /tmp/m.json)
 
 # Preconditions, so the negative checks below cannot pass vacuously.
-for f in $H/config.toml $H/revocations.json $H/issuers.json $ROOT/ws/README.md; do
+for f in $H/config.toml $H/revocations.json $H/issuers.json $TH/config.toml $WS/README.md "$FS"; do
   [ -f "$f" ] || { echo "precondition: $f missing"; exit 1; }
 done
+grep -q $SECRET $TH/config.toml || { echo "precondition: credential not in tools profile"; exit 1; }
 [ -n "$BPID" ] && [ -r /proc/$BPID/environ ] || { echo "precondition: broker pid not found"; exit 1; }
 
 # 1. Key custody (B3) and broker state isolation (B1).
@@ -74,29 +93,62 @@ as alice "$AT" remote submit /tmp/m-other.json 2>&1 | grep -q "does not cover se
 as agent1 "$AT" init >/dev/null 2>&1
 as agent1 "$AT" mandate issue /tmp/policy.json --audience "$AUD" --json > /tmp/self.json 2>/dev/null
 as agent1 "$AT" remote submit /tmp/self.json 2>&1 | grep -q "untrusted key" && pass "agent's self-signed mandate refused" || fail "self-signed mandate accepted"
-as agent1 cat $H/config.toml >/dev/null 2>&1 && fail "agent read config.toml" || pass "agent cannot read server credentials (config.toml)"
+as agent1 cat $H/config.toml >/dev/null 2>&1 && fail "agent read broker config" || pass "agent cannot read broker config"
 as agent1 sh -c "echo '{\"version\":2,\"revoked\":{}}' > $H/revocations.json" 2>/dev/null && fail "agent rewrote revocations" || pass "agent cannot rewrite revocation state"
 as agent1 sh -c "cat /tmp/alice.pub > $H/trusted_keys/rogue.pub" 2>/dev/null && fail "agent added a trusted key" || pass "agent cannot add a trusted key"
 as agent1 cat /proc/$BPID/environ >/dev/null 2>&1 && fail "agent read broker environ" || pass "agent cannot read broker /proc environ"
 as agent1 head -c1 /proc/$BPID/mem >/dev/null 2>&1 && fail "agent read broker memory" || pass "agent cannot read broker memory"
-as agent1 cat $ROOT/ws/README.md >/dev/null 2>&1 && fail "agent read the workspace directly" || pass "agent cannot reach the protected workspace directly"
+as agent1 cat $WS/README.md >/dev/null 2>&1 && fail "agent read the workspace directly" || pass "agent cannot reach the protected workspace directly"
 
-# 2. Through the broker, the mandate is enforced for the kernel-identified agent.
+# 2. Credentials and downstream servers live with the tools user only (B2).
+grep -q $SECRET $H/config.toml && fail "credential in broker config" || pass "broker config holds no server credential"
+as agenttrust cat $TH/config.toml >/dev/null 2>&1 && fail "broker read tools config" || pass "broker cannot read the tools host's credentials"
+as agent1 cat $TH/config.toml >/dev/null 2>&1 && fail "agent read tools config" || pass "agent cannot read the tools host's credentials"
+as agent1 "$AT" connect --socket $TSOCK --server demo-fs </dev/null 2>&1 | grep -q "not allowed" && pass "agent cannot bypass the broker to reach the tools host" || fail "agent reached the tools host"
+as agenttrust-tools cat $H/config.toml >/dev/null 2>&1 && fail "tools user read broker config" || pass "tools user cannot read broker state"
+as agenttrust-tools sh -c "cat /tmp/alice.pub > $H/trusted_keys/rogue.pub" 2>/dev/null && fail "tools user added a trusted key" || pass "tools user cannot add a trusted key"
+
+# 3. Through the broker, the mandate is enforced for the kernel-identified agent.
 cat > /tmp/at_session.py <<'PY'
-import sys
+import sys, time
 from agenttrust.mcp.client import StdioMcpClient, is_denied
 with StdioMcpClient([sys.argv[1], "connect", "--server", "demo-fs"]) as c:
     c.initialize()
     assert not is_denied(c.call_tool("read_file", {"path": "README.md"})), "allowed call denied"
     assert is_denied(c.call_tool("delete_directory", {"path": "src"})), "destructive call allowed"
+    time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0)  # keep the downstream server running
 PY
 chmod 644 /tmp/at_session.py
-as agent1 "$PY" /tmp/at_session.py "$AT" >/dev/null 2>&1 && pass "mapped agent: allowed call works, destructive call denied" || fail "mapped agent session"
-[ -d $ROOT/ws/src ] && pass "protected directory still exists" || fail "protected directory deleted"
+if as agent1 "$PY" /tmp/at_session.py "$AT" >/dev/null 2>/tmp/session.err; then
+  pass "mapped agent: allowed call works, destructive call denied"
+else
+  fail "mapped agent session"; tail -5 /tmp/session.err /tmp/host.log /tmp/broker.log 2>/dev/null
+  [ "$MODE" = systemd ] && journalctl -u agenttrust-tools -u agenttrustd --no-pager | tail -10
+fi
+[ -d $WS/src ] && pass "protected directory still exists" || fail "protected directory deleted"
+as agent1 "$PY" /tmp/at_session.py "$AT" 4 >/dev/null 2>&1 &
+SESSION=$!
+for _ in $(seq 30); do DPID=$(pgrep -u agenttrust-tools -f "agenttrust.demo.fs_server" | head -1); [ -n "$DPID" ] && break; sleep 0.2; done
+# Read as the tools user itself: root may lack CAP_SYS_PTRACE (e.g. in a container).
+if [ -n "${DPID:-}" ] && as agenttrust-tools cat /proc/$DPID/environ | tr '\0' '\n' | grep -q $SECRET; then
+  pass "downstream server runs as agenttrust-tools with its credential"
+  as agent1 cat /proc/$DPID/environ >/dev/null 2>&1 && fail "agent read downstream environ" || pass "agent cannot read the downstream server's environment"
+  as agenttrust cat /proc/$DPID/environ >/dev/null 2>&1 && fail "broker read downstream environ" || pass "broker cannot read the downstream server's environment"
+else
+  fail "downstream server not found as agenttrust-tools with its credential"
+fi
+wait $SESSION  # not a bare wait: in plain mode the services are background jobs too
 as agent1 "$AT" connect --server demo-fs --agent admin </dev/null 2>&1 | grep -q "not mapped" && pass "agent cannot claim another identity" || fail "identity widening"
 as intruder "$AT" connect --server demo-fs </dev/null 2>&1 | grep -q "not mapped" && pass "unmapped user is refused" || fail "unmapped user accepted"
 
-# 3. Revocation over the socket: append-only, authorized uids only, rollback detected.
+# 4. Executable pinning (B2): a modified server file is not launched.
+cp -p "$FS" /tmp/fs_server.orig && echo "# tampered" >> "$FS"
+as agent1 "$PY" /tmp/at_session.py "$AT" >/dev/null 2>&1 && fail "tampered server launched" || {
+  if host_log | grep -q "changed; refusing to launch"; then pass "tampered pinned server file refuses launch"
+  else fail "session failed, but not because of the pin"; fi; }
+cp -p /tmp/fs_server.orig "$FS"
+
+# 5. Revocation over the socket: append-only, authorized uids only, rollback detected.
 cp -p $H/revocations.json /tmp/revocations.old
 as intruder "$AT" remote revoke "$MID" 2>&1 | grep -q "may not revoke" && pass "unauthorized uid cannot revoke" || fail "intruder revoked"
 as alice "$AT" remote revoke "$MID" >/dev/null 2>&1 && pass "issuer revokes over the socket" || fail "alice revoke"
@@ -104,6 +156,6 @@ as agent1 "$AT" connect --server demo-fs </dev/null 2>&1 | grep -q "no active ma
 install -o agenttrust -g agenttrust -m 600 /tmp/revocations.old $H/revocations.json  # restore an old copy
 as agent1 "$AT" connect --server demo-fs </dev/null 2>&1 | grep -q "rolled back" && pass "rolled-back revocation state is refused" || fail "rollback not detected"
 
-[ "$MODE" = systemd ] && systemctl stop agenttrustd
+[ "$MODE" = systemd ] && systemctl stop agenttrustd agenttrust-tools
 echo "$fails failure(s)"
 [ "$fails" -eq 0 ]

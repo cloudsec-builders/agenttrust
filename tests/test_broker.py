@@ -4,6 +4,7 @@ Cross-user isolation (separate OS users) is tested by
 tools/boundary-checks/broker_isolation.sh in CI.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -326,3 +327,103 @@ def test_remote_tools_snapshot_restricted(home, broker):
     assert "echo" in {t["name"] for t in tools}
     other = broker((ME + 1, "claude-code", ["rec"]))
     assert "may not list" in remote(other, {"op": "tools", "server": "rec"})["error"]
+
+
+# ----------------------------------------------------------------- B2
+
+
+@pytest.fixture
+def tools_host(tmp_path, sock_dir):
+    """A tools home (holds the recorder profile and its credential) served by `agenttrust host`."""
+    import pathlib
+
+    from agenttrust.broker import serve_host
+    from conftest import SERVERS
+
+    def start(allowed=None, pin=None):
+        th = Home(tmp_path / "tools")
+        th.initialize(issuer_key=False)
+        log = tmp_path / "tools-received.jsonl"
+        log.touch()
+        th.add_server(
+            "rec",
+            sys.executable,
+            [str(SERVERS / "recorder_server.py"), str(log)],
+            env={"TOOLS_TOKEN": "synthetic-tools-credential"},
+            pins=pin,
+        )
+        path = os.path.join(sock_dir, "tools.sock")
+        threading.Thread(target=serve_host, args=(th, pathlib.Path(path), allowed or {ME}), daemon=True).start()
+        for _ in range(200):
+            if os.path.exists(path):
+                return th, path
+            time.sleep(0.01)
+        raise AssertionError("tools host did not start")
+
+    return start
+
+
+def test_host_runs_servers_for_allowed_uid_only(tools_host):
+    _, path = tools_host()
+    with shim(path) as c:
+        c.initialize()
+        names = json.loads(result_text(c.call_tool("env_dump", {})))
+        assert "TOOLS_TOKEN" in names  # credential injected by the host
+    _, other = tools_host(allowed={ME + 1})
+    c = shim(other)
+    c.start()
+    assert c.proc.wait(timeout=10) == 1
+    c.close()
+    assert any("not allowed to reach the tools host" in line for line in c.stderr_lines)
+
+
+def test_broker_reaches_servers_only_through_host(home, broker, tools_host):
+    _, host_path = tools_host()
+    # The broker's profile is just the connect shim: no command, no credential on the broker side.
+    home.add_server(
+        "rec",
+        sys.executable,
+        ["-m", "agenttrust", "connect", "--socket", host_path, "--server", "rec"],
+        env={"PYTHONPATH": subprocess_env()["PYTHONPATH"]},
+    )
+    broker_mandate(home)
+    path = broker((ME, "claude-code", ["rec"]))
+    with shim(path) as c:
+        c.initialize()
+        assert "TOOLS_TOKEN" in json.loads(result_text(c.call_tool("env_dump", {})))
+        assert is_denied(c.call_tool("echo", {"msg": "rm -rf /"}))
+    assert "synthetic-tools-credential" not in home.config_path.read_text()
+
+
+def test_pin_mismatch_refuses_launch(tools_host, tmp_path):
+    from conftest import SERVERS
+
+    copy = tmp_path / "recorder_copy.py"
+    copy.write_bytes((SERVERS / "recorder_server.py").read_bytes())
+    _, path = tools_host(pin=[str(copy)])
+    with shim(path) as c:
+        c.initialize()  # pinned file unchanged: launches
+    with open(copy, "a") as fh:
+        fh.write("\n# tampered\n")
+    c = shim(path)
+    c.start()
+    assert c.proc.wait(timeout=10) == 1
+    c.close()
+    assert any("changed; refusing to launch" in line for line in c.stderr_lines)
+
+
+def test_pins_stored_and_validated(home, tmp_path):
+    from agenttrust.errors import ConfigError
+
+    f = tmp_path / "server.bin"
+    f.write_bytes(b"synthetic")
+    home.add_server("p", "/bin/true", [], pins=[str(f)])
+    prof = home.server("p")
+    assert prof.pins == {str(f.resolve()): hashlib.sha256(b"synthetic").hexdigest()}
+    assert prof.argv() == ["/bin/true"]
+    f.write_bytes(b"other")
+    with pytest.raises(ConfigError, match="changed"):
+        prof.argv()
+    home.config_path.write_text(home.config_path.read_text().replace(prof.pins[str(f.resolve())], "short"))
+    with pytest.raises(ConfigError, match="pins"):
+        home.server("p")

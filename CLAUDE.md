@@ -21,6 +21,8 @@ agenttrust demo run                      # end-to-end check, ~4 s
   `tests/test_proxy.py` (real processes) and, if lifecycle-related, `tests/test_sdk_interop.py`.
 - `src/agenttrust/broker.py`: broker socket, peer credentials, uid->agent mapping. Cross-user
   behavior is tested by `tools/boundary-checks/broker_isolation.sh` (CI job `broker-isolation`).
+- Tools host (`agenttrust host`, also in `broker.py`): runs downstream servers as another user and
+  holds their credentials. It never needs privileges: do not reintroduce setuid or capabilities.
 - `src/agenttrust/legacy.py`: frozen version 1 behavior. Do not change it.
 - `docs/THREAT_MODEL.md`: update it whenever a guarantee or limitation changes. Never document a
   guarantee without a test that substantiates it.
