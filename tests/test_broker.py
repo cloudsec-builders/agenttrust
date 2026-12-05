@@ -49,7 +49,7 @@ def broker(home, recorder, sock_dir):
 
     def start(*clients):
         grants_toml(home, *clients)
-        path = os.path.join(sock_dir, "agent.sock")
+        path = tempfile.mktemp(suffix=".sock", dir=sock_dir)  # one path per broker: never reach an older one
         threading.Thread(target=serve_socket, args=(home, __import__("pathlib").Path(path)), daemon=True).start()
         for _ in range(200):
             if os.path.exists(path):
@@ -352,7 +352,7 @@ def tools_host(tmp_path, sock_dir):
             env={"TOOLS_TOKEN": "synthetic-tools-credential"},
             pins=pin,
         )
-        path = os.path.join(sock_dir, "tools.sock")
+        path = tempfile.mktemp(suffix=".sock", dir=sock_dir)
         threading.Thread(target=serve_host, args=(th, pathlib.Path(path), allowed or {ME}), daemon=True).start()
         for _ in range(200):
             if os.path.exists(path):

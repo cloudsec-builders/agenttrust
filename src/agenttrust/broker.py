@@ -271,10 +271,15 @@ def _accept_forever(path: pathlib.Path, label: str, handler: Any) -> None:
             raise BrokerError(f"{path} exists and is not a socket")
         path.unlink()
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(path))
-    # Anyone may connect; authorization is the kernel-reported uid, checked per connection.
-    os.chmod(path, 0o666)  # noqa: S103 - access control is the per-connection peer uid check
+    # Bind under a temporary name and rename once listening: the path never shows a socket that
+    # still refuses connections (bind happens before listen).
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.unlink(missing_ok=True)
+    listener.bind(str(tmp))
     listener.listen(16)
+    # Anyone may connect; authorization is the kernel-reported uid, checked per connection.
+    os.chmod(tmp, 0o666)  # noqa: S103 - access control is the per-connection peer uid check
+    os.replace(tmp, path)
     print(f"[agenttrust] {label} listening on {path}", file=sys.stderr, flush=True)
     while True:
         conn, _ = listener.accept()
