@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
+## [Unreleased]
+
+### Added
+- **Broker mode (0.3.0 milestone B1, Linux):**
+  - `agenttrust broker` serves the 0.2.1 proxy on a Unix socket. It runs as a dedicated OS user
+    that owns the AgentTrust home.
+  - `agenttrust connect` is the stdio shim for MCP clients. It holds no keys or state.
+  - Agent identity comes from the kernel (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS),
+    mapped in `broker.toml`. A client can only select among the identities mapped to its uid.
+  - `packaging/systemd/agenttrustd.service`.
+  - `tools/boundary-checks/broker_isolation.sh`: three-user acceptance test, run in CI under
+    systemd.
+
 ## [0.2.1] - unreleased (security hardening)
 
 Addresses findings AT-03, AT-04, AT-05 and AT-10 of the Codex security audit, partially AT-08,

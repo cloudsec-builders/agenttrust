@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **design, not implemented.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1 implemented (Linux validated), B2–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
@@ -223,11 +223,51 @@ The broker protects only capabilities whose access requires something the agent 
 - A future managed service plugs in behind the same seams: remote issuer, revocation feed and log
   shipping.
 
-## 6. Implementation plan (0.3.0)
+## 6. B1: running the broker (implemented)
+
+`agenttrust broker` and `agenttrust connect` implement milestone B1. On Linux:
+
+```bash
+sudo useradd --system --create-home agenttrust
+sudo python3 -m venv /opt/agenttrust/venv && sudo /opt/agenttrust/venv/bin/pip install .
+sudo -u agenttrust /opt/agenttrust/venv/bin/agenttrust --home /var/lib/agenttrust/home init
+# server profiles, policies and mandates: run as the agenttrust user, as before
+sudo -u agenttrust tee /var/lib/agenttrust/home/broker.toml <<'TOML'
+[[clients]]
+uid = 1002              # the OS user the agent runs as
+agent = "claude-code"
+servers = ["demo-fs"]
+TOML
+sudo cp packaging/systemd/agenttrustd.service /etc/systemd/system/ && sudo systemctl enable --now agenttrustd
+# as the agent's user:
+claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttrust connect --server demo-fs
+```
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, which runs in CI under systemd and was run
+locally in a Debian container (plain mode, 2026-12-05). With the broker, a mapped agent user and an
+unmapped intruder as three Linux users, all 12 checks passed:
+
+- the agent cannot read the issuer key, the server credentials, the broker's environment or its
+  memory;
+- it cannot rewrite revocation state, reach the protected workspace, or run its own proxy on the
+  broker's state;
+- through the broker, an allowed call works and a destructive call is denied;
+- identity widening and unmapped users are refused;
+- `revoke --all` stops new sessions.
+
+**Limits of B1:**
+
+- Downstream servers still run as the broker user (B2 adds a tools user).
+- The issuer key is still in the broker home: the broker owner can mint mandates (B3).
+- Revocation over the socket is not available yet; revoke as the broker user.
+- macOS: only the same-user path is tested (`LOCAL_PEERCRED`). No launchd deployment is
+  validated (B6).
+
+## 7. Implementation plan (0.3.0)
 
 | Milestone | Content | Acceptance tests |
 |---|---|---|
-| B1 Broker core (Linux) | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
+| B1 Broker core (Linux) — **done** | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
 | B2 Credentials and tools user | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
 | B3 Revocation and issuer scope | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
 | B4 Tool pinning and trusted descriptions | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
@@ -238,7 +278,7 @@ The broker protects only capabilities whose access requires something the agent 
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 
-## 7. What 0.3.0 will still not do
+## 8. What 0.3.0 will still not do
 
 - Protect resources the agent user can reach without the broker (its own files, unauthenticated
   network services, other MCP servers).

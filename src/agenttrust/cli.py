@@ -15,6 +15,7 @@ from . import __version__
 from .config import Home
 
 EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_DENY = 0, 1, 2, 3
+DEFAULT_SOCKET = "/run/agenttrust/agent.sock"
 
 
 def _home(args: argparse.Namespace) -> Home:
@@ -295,6 +296,20 @@ def cmd_serve(args: argparse.Namespace) -> int:
     os._exit(code)
 
 
+# --------------------------------------------------------------- broker
+def cmd_broker(args: argparse.Namespace) -> int:
+    from .broker import serve_socket
+
+    serve_socket(_home(args), pathlib.Path(args.socket))
+    return EXIT_OK
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    from .broker import connect
+
+    return connect(args.socket, args.server, args.agent)
+
+
 # ------------------------------------------------------------------ log
 def cmd_log(args: argparse.Namespace) -> int:
     from .audit import DecisionLog, format_record
@@ -547,6 +562,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--mandate", help="mandate id or file (default: newest active mandate for agent+server)")
     s.add_argument("--session", help="session binding (only needed for session-bound mandates)")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("broker", help="run the isolated broker on a Unix socket (as a dedicated OS user)")
+    s.add_argument("--socket", default=DEFAULT_SOCKET)
+    s.set_defaults(func=cmd_broker)
+
+    s = sub.add_parser("connect", help="stdio MCP shim to the broker (launched by the MCP client)")
+    s.add_argument("--socket", default=DEFAULT_SOCKET)
+    s.add_argument("--server", required=True, help="server profile on the broker")
+    s.add_argument("--agent", help="select one of the identities mapped to your OS user")
+    s.set_defaults(func=cmd_connect)
 
     s = sub.add_parser("log", help="show the local decision log")
     s.add_argument("-n", type=int, default=20, help="number of records (default 20)")
