@@ -4,6 +4,50 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
+## [Unreleased]
+
+### Added
+- **Broker mode (0.3.0 milestone B1, Linux):**
+  - `agenttrust broker` serves the 0.2.1 proxy on a Unix socket. It runs as a dedicated OS user
+    that owns the AgentTrust home.
+  - `agenttrust connect` is the stdio shim for MCP clients. It holds no keys or state.
+  - Agent identity comes from the kernel (`SO_PEERCRED` on Linux, `LOCAL_PEERCRED` on macOS),
+    mapped in `broker.toml`. A client can only select among the identities mapped to its uid.
+  - `packaging/systemd/agenttrustd.service`.
+  - `tools/boundary-checks/broker_isolation.sh`: three-user acceptance test, run in CI under
+    systemd.
+- **Key custody, issuer scopes, audience, socket revocation (0.3.0 milestone B3):**
+  - `init --no-issuer-key` creates a key-less broker home.
+  - `issuer trust` adds a public key with a scope (principal, agents, servers, max TTL,
+    not-after).
+  - `mandate issue --audience` binds a mandate to one broker instance.
+  - `remote info|submit|revoke` are one-shot operations over the socket. Revocation is
+    append-only and restricted to mapped uids and `revokers`.
+  - Revocation state gets a strictly increasing `sequence`; a rollback seen by a running
+    process is refused.
+- **Tool-definition pinning (0.3.0 milestone B4):**
+  - `agenttrust tools` and `agenttrust remote tools` snapshot a server's tool definitions.
+  - `mandate issue --pin-tools` signs their SHA-256 into `tool_digests`.
+  - A tool whose definition changed is hidden and denied, and pinned tools must be listed before
+    they can be called.
+
+- **Tools host (0.3.0 milestone B2):**
+  - `agenttrust host` runs downstream servers as a separate unprivileged user, holds their
+    credentials, and accepts only the broker's uid. The broker reaches it with
+    `agenttrust connect`.
+  - `server add --pin FILE` checks SHA-256 hashes before every launch.
+  - `packaging/systemd/agenttrust-tools.service`.
+
+### Fixed
+- `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
+  as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.
+
+### Changed
+- Brokers only use mandates that carry their `audience` and are signed by a scoped issuer.
+  Mandates issued for B1 must be re-issued.
+- Mandates may carry an optional signed `audience` field. Older AgentTrust versions reject such
+  mandates (fail closed).
+
 ## [0.2.1] - unreleased (security hardening)
 
 Addresses findings AT-03, AT-04, AT-05 and AT-10 of the Codex security audit, partially AT-08,

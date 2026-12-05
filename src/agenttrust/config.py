@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import getpass
+import hashlib
 import json
 import os
 import pathlib
@@ -64,6 +65,18 @@ class ServerProfile:
     env: dict[str, str]
     inherit_env: bool
     cwd: str | None
+    pins: dict[str, str] = dataclasses.field(default_factory=dict)  # file path -> sha256 hex
+
+    def argv(self) -> list[str]:
+        """Command line to launch, after checking every pinned file (fail closed)."""
+        for path, expected in self.pins.items():
+            try:
+                actual = hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+            except OSError as exc:
+                raise ConfigError(f"server {self.name!r}: pinned file {path} unreadable: {exc}") from exc
+            if actual != expected:
+                raise ConfigError(f"server {self.name!r}: pinned file {path} changed; refusing to launch")
+        return [self.command, *self.args]
 
     def process_env(self) -> dict[str, str]:
         """Environment for the downstream process.
@@ -124,6 +137,13 @@ class Home:
     def audit_path(self) -> pathlib.Path:
         return self.root / "audit" / "decisions.jsonl"
 
+    def instance_id(self) -> str:
+        """Random id naming this home as a mandate audience (created by init)."""
+        try:
+            return (self.root / "instance_id").read_text().strip()
+        except OSError as exc:
+            raise ConfigError("instance_id missing; run 'agenttrust init'") from exc
+
     def exists(self) -> bool:
         return self.config_path.is_file()
 
@@ -176,6 +196,10 @@ class Home:
             if srv.get("cwd"):
                 lines.append(f"cwd = {_toml_str(srv['cwd'])}")
             lines.append(f"inherit_env = {'true' if srv.get('inherit_env') else 'false'}")
+            pins = srv.get("pins") or {}
+            if pins:
+                lines.append(f"[servers.{_toml_key(name)}.pins]")
+                lines += [f"{_toml_str(k)} = {_toml_str(v)}" for k, v in sorted(pins.items())]
             env = srv.get("env") or {}
             if env:
                 lines.append(f"[servers.{_toml_key(name)}.env]")
@@ -192,6 +216,7 @@ class Home:
         env: dict[str, str] | None = None,
         inherit_env: bool = False,
         cwd: str | None = None,
+        pins: list[str] | None = None,
     ) -> None:
         cfg = self.load_config()
         servers = dict(cfg.get("servers", {}))
@@ -201,13 +226,19 @@ class Home:
             "env": env or {},
             "inherit_env": inherit_env,
             "cwd": cwd,
+            "pins": {
+                str(pathlib.Path(p).resolve()): hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+                for p in pins or []
+            },
         }
         _parse_server(name, servers[name])
         cfg["servers"] = servers
         self.write_config(cfg)
 
     # Initialization ----------------------------------------------------
-    def initialize(self, principal: str | None = None, *, recover_revocations: bool = False) -> list[str]:
+    def initialize(
+        self, principal: str | None = None, *, recover_revocations: bool = False, issuer_key: bool = True
+    ) -> list[str]:
         """Create the home directory, issuer key, trust store and empty state.
 
         Idempotent: existing keys and state are never overwritten.
@@ -231,7 +262,18 @@ class Home:
         if not self.config_path.exists():
             self.write_config({"issuer": {"principal": principal or default_principal()}, "servers": {}})
             actions.append(f"created {self.config_path}")
-        if not self.private_key_path.exists():
+        no_key_marker = self.root / "no_issuer_key"
+        if not issuer_key and not no_key_marker.exists():
+            if self.private_key_path.exists():
+                raise ConfigError(f"{self.private_key_path} exists; remove it before declaring a key-less home")
+            no_key_marker.write_text("This home must not hold an issuer private key (broker mode).\n")
+            actions.append("no issuer key in this home (mandates are issued elsewhere and submitted)")
+        if not (self.root / "instance_id").exists():
+            from .signing import random_mandate_id
+
+            (self.root / "instance_id").write_text(random_mandate_id().replace("mdt_", "brk_") + "\n")
+            actions.append(f"instance id {self.instance_id()}")
+        if not self.private_key_path.exists() and not no_key_marker.exists():
             key = IssuerKey.generate()
             key.save(self.private_key_path, self.public_key_path)
             trusted = self.trusted_keys_dir / f"{key.key_id.replace(':', '_')}.pub"
@@ -286,7 +328,14 @@ def _parse_server(name: str, raw: dict[str, Any]) -> ServerProfile:
     cwd = raw.get("cwd")
     if cwd is not None and not isinstance(cwd, str):
         raise ConfigError(f"server {name!r}: cwd must be a string")
-    return ServerProfile(name, command, tuple(args), dict(env), bool(raw.get("inherit_env", False)), cwd or None)
+    pins = raw.get("pins", {}) or {}
+    if not isinstance(pins, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and len(v) == 64 for k, v in pins.items()
+    ):
+        raise ConfigError(f"server {name!r}: pins must map file paths to sha256 hex digests")
+    return ServerProfile(
+        name, command, tuple(args), dict(env), bool(raw.get("inherit_env", False)), cwd or None, dict(pins)
+    )
 
 
 def default_principal() -> str:

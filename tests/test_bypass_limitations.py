@@ -28,7 +28,8 @@ def test_limitation_same_user_can_unrevoke(home):
     revoke(home, a.mandate.mandate_id)
     assert not a.authorize_tool_call("read_file", {"path": "README.md"}).allowed
     # An agent with write access to the home resets the revocation file.
-    home.revocations_path.write_text(json.dumps({"version": 1, "revoked": {}}))
+    # Rollback detection (B3) refuses an older state, but a same-user writer can pick a higher sequence.
+    home.revocations_path.write_text(json.dumps({"version": 2, "revoked": {}, "sequence": 2**62}))
     assert a.authorize_tool_call("read_file", {"path": "README.md"}).allowed
     assert not RevocationStore(home.revocations_path).is_revoked(a.mandate.mandate_id)
 

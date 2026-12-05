@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **design, not implemented.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1–B4 implemented (Linux validated), B5–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
@@ -223,14 +223,167 @@ The broker protects only capabilities whose access requires something the agent 
 - A future managed service plugs in behind the same seams: remote issuer, revocation feed and log
   shipping.
 
-## 6. Implementation plan (0.3.0)
+## 6. B1: running the broker (implemented)
+
+`agenttrust broker` and `agenttrust connect` implement milestone B1. On Linux:
+
+```bash
+sudo useradd --system --create-home agenttrust
+sudo python3 -m venv /opt/agenttrust/venv && sudo /opt/agenttrust/venv/bin/pip install .
+sudo -u agenttrust /opt/agenttrust/venv/bin/agenttrust --home /var/lib/agenttrust/home init --no-issuer-key
+# server profiles as the agenttrust user; mandates are issued by the human and submitted (section 7)
+sudo -u agenttrust tee /var/lib/agenttrust/home/broker.toml <<'TOML'
+[[clients]]
+uid = 1002              # the OS user the agent runs as
+agent = "claude-code"
+servers = ["demo-fs"]
+TOML
+sudo cp packaging/systemd/agenttrustd.service /etc/systemd/system/ && sudo systemctl enable --now agenttrustd
+# as the agent's user:
+claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttrust connect --server demo-fs
+```
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, which runs in CI under systemd and was run
+locally in a Debian container (plain mode, 2026-12-05). With the broker, a mapped agent user and an
+unmapped intruder as three Linux users, all 12 checks passed:
+
+- the agent cannot read the issuer key, the server credentials, the broker's environment or its
+  memory;
+- it cannot rewrite revocation state, reach the protected workspace, or run its own proxy on the
+  broker's state;
+- through the broker, an allowed call works and a destructive call is denied;
+- identity widening and unmapped users are refused;
+- `revoke --all` stops new sessions.
+
+**Limits of B1:**
+
+- Downstream servers still run as the broker user (B2 adds a tools user).
+- Issuer key custody and revocation over the socket: done in B3 (section 7).
+- macOS: only the same-user path is tested (`LOCAL_PEERCRED`). No launchd deployment is
+  validated (B6).
+
+## 7. B3: key custody, issuer scopes, audience, socket revocation (implemented)
+
+The broker home is created key-less (`agenttrust init --no-issuer-key`). A marker prevents a later
+`init` from creating a key there. Mandates are issued in the human's own account and handed over
+the socket:
+
+```bash
+# broker admin: trust the human's public key, limited to a scope
+sudo -u agenttrust agenttrust --home /var/lib/agenttrust/home issuer trust alice.pub \
+  --principal human:alice --agents claude-code --servers demo-fs --max-ttl 8h
+# human (own account, own key):
+agenttrust remote info                                   # -> instance_id (the audience)
+agenttrust mandate issue policy.json --ttl 2h --audience brk_... --json > m.json
+agenttrust remote submit m.json
+agenttrust remote revoke <mandate-id>                    # or --all
+```
+
+- **Submit:** anyone may submit. The broker stores a mandate only if a trusted key with a scope
+  signed it, its issuer, agents, servers, TTL and issuance date fit that scope, and its
+  `audience` is this broker's instance id. Mandates are immutable: a different mandate under an
+  existing id is refused.
+- **Sessions:** a session only uses mandates that pass the same checks. Mandates without scope or
+  audience are ignored.
+- **Revocation over the socket:** allowed for mapped client uids and `revokers = [...]` in
+  `broker.toml`. There is no operation that removes a revocation.
+- **Rollback:** every published revocation state carries a strictly increasing `sequence`. A
+  process that has read a higher sequence refuses a lower one (e.g. an old copy restored).
+  Shortcut: the high-water mark is per process, so a restarted broker accepts the state it finds.
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, which now uses four users (broker,
+alice the issuer, agent1, intruder). Run locally in a Debian container on 2026-12-05, all 18
+checks passed:
+
+- the broker home holds no private key;
+- a scoped, bound mandate is accepted, while out-of-scope and agent self-signed mandates are
+  refused;
+- the agent cannot add a trusted key or rewrite revocations;
+- revocation over the socket works for the issuer and is refused for the intruder;
+- a restored old revocation state is refused.
+
+**Remaining limits:**
+
+- Whoever administers the broker user can still change `issuers.json` and the trust store.
+  That is the intended authority, not the agent.
+- The rollback high-water mark is not persisted (see the shortcut above).
+- Downstream servers still run as the broker user (B2).
+
+## 8. B4: tool-definition pinning (implemented)
+
+```bash
+agenttrust tools --server demo-fs > tools.json            # serve mode, or:
+agenttrust remote tools --server demo-fs > tools.json     # broker mode (revokers / mapped uids only)
+agenttrust mandate issue policy.json --pin-tools tools.json [--audience brk_...]
+```
+
+The mandate then carries a signed `tool_digests` entry: the SHA-256 of each granted tool's full
+definition (name, description, schemas, annotations) as the server listed it. Issuance fails if a
+granted tool is missing from the snapshot. In a session:
+
+- a granted tool whose current definition differs is hidden from `tools/list`, and calls to it
+  are denied (`tool_definition_unverified`, not forwarded);
+- a pinned tool is callable only after this session's `tools/list` showed it unchanged;
+- `notifications/tools/list_changed` resets that, so the client must list again.
+
+This catches a server that changes a tool's description, schema or annotations after approval.
+It does **not** detect a server whose *behavior* changes while its definition stays identical.
+
+Tested in `tests/test_tool_pinning.py`: the rug pull hides `echo` and denies it while other
+tools keep working; a call before listing is denied; `list_changed` requires re-listing. B4 is
+not an OS boundary, so it adds no boundary script.
+
+## 9. B2: tools host, credential separation, executable pinning (implemented)
+
+**Design change.** The plan said the broker would launch downstream servers as a tools user. A
+non-root process can only do that with `CAP_SETUID`, which also allows `setuid(0)`: a compromised
+broker would become nearly root. Instead, a second unprivileged service, `agenttrust host`, runs
+as `agenttrust-tools`. It:
+
+- holds the server profiles and their credentials (its own home, 0700);
+- accepts connections only from the broker's uid (kernel peer credentials, as in B1);
+- launches the requested server with the socket as its stdin/stdout.
+
+The broker's profile for that server is the ordinary shim
+(`agenttrust connect --socket /run/agenttrust-tools/tools.sock --server NAME`), so the proxy code
+is unchanged. Neither process holds any privilege, and the broker never sees the credentials.
+
+```bash
+sudo useradd --system --create-home agenttrust-tools
+sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home init --no-issuer-key
+sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home server add github \
+  --env GITHUB_TOKEN=... --pin /usr/local/bin/github-mcp-server -- /usr/local/bin/github-mcp-server stdio
+sudo -u agenttrust agenttrust --home /var/lib/agenttrust/home server add github \
+  -- /opt/agenttrust/venv/bin/agenttrust connect --socket /run/agenttrust-tools/tools.sock --server github
+sudo cp packaging/systemd/agenttrust-tools.service /etc/systemd/system/
+sudo systemctl enable --now agenttrust-tools
+```
+
+**Executable pinning:** `server add --pin FILE` (repeatable) records the SHA-256 of each file. The
+files are checked before every launch, in the host, the broker and `serve`, and any change refuses
+the launch. For interpreted servers, pin the script or package files, not just the interpreter.
+Pinned files must not be writable by the tools user or the agent; otherwise there is a window
+between the check and the launch.
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, now with five users (adds
+`agenttrust-tools`). Run locally in a Debian container on 2026-12-05, all 28 checks passed:
+
+- the server credential is only in the tools home;
+- neither the broker nor the agent can read it, or the running server's environment;
+- the downstream server runs as `agenttrust-tools`;
+- the agent cannot bypass the broker by connecting to the tools host;
+- the tools user cannot read broker state or add a trusted key;
+- a tampered pinned file refuses the launch (confirmed by the host's log, not just by the failed
+  session).
+
+## 10. Implementation plan (0.3.0)
 
 | Milestone | Content | Acceptance tests |
 |---|---|---|
-| B1 Broker core (Linux) | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
-| B2 Credentials and tools user | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
-| B3 Revocation and issuer scope | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
-| B4 Tool pinning and trusted descriptions | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
+| B1 Broker core (Linux) — **done** | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
+| B2 Credentials and tools user — **done** (as a separate tools host, see section 9) | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
+| B3 Revocation and issuer scope — **done** | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
+| B4 Tool pinning — **done** (trusted descriptions dropped: pinning already guarantees the approved text) | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
 | B6 macOS | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
 | B7 Optional MRTR | Broker-held continuation state for form-mode elicitation | Forged, replayed and cross-call handles rejected; sampling still refused |
@@ -238,7 +391,7 @@ The broker protects only capabilities whose access requires something the agent 
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 
-## 7. What 0.3.0 will still not do
+## 11. What 0.3.0 will still not do
 
 - Protect resources the agent user can reach without the broker (its own files, unauthenticated
   network services, other MCP servers).

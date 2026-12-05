@@ -15,6 +15,7 @@ from . import __version__
 from .config import Home
 
 EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_DENY = 0, 1, 2, 3
+DEFAULT_SOCKET = "/run/agenttrust/agent.sock"
 
 
 def _home(args: argparse.Namespace) -> Home:
@@ -32,7 +33,9 @@ def _print_json(value: Any) -> None:
 # ----------------------------------------------------------------- init
 def cmd_init(args: argparse.Namespace) -> int:
     home = _home(args)
-    actions = home.initialize(principal=args.principal, recover_revocations=args.recover_revocations)
+    actions = home.initialize(
+        principal=args.principal, recover_revocations=args.recover_revocations, issuer_key=not args.no_issuer_key
+    )
     for a in actions:
         print(f"  {a}")
     print(f"AgentTrust home ready: {home.root}" + ("" if actions else " (already initialized)"))
@@ -64,7 +67,10 @@ def cmd_mandate_issue(args: argparse.Namespace) -> int:
 
     home = _home(args)
     policy = load_policy_file(pathlib.Path(args.policy))
-    signed, path = issue_mandate(home, policy, ttl=args.ttl)
+    from .canonical import strict_loads
+
+    pins = strict_loads(pathlib.Path(args.pin_tools).read_bytes()) if args.pin_tools else None
+    signed, path = issue_mandate(home, policy, ttl=args.ttl, audience=args.audience, pin_tools=pins)
     if args.json:
         _print_json(signed)
     else:
@@ -212,9 +218,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------- server
 def cmd_server_add(args: argparse.Namespace) -> int:
     home = _home(args)
-    command = list(args.command)
-    if command and command[0] == "--":
-        command = command[1:]
+    command = args.server_command
     if not command:
         _err("give the downstream server command after '--'")
         return EXIT_INVALID
@@ -225,7 +229,9 @@ def cmd_server_add(args: argparse.Namespace) -> int:
             _err(f"--env expects KEY=VALUE, got {item!r}")
             return EXIT_INVALID
         env[key] = value
-    home.add_server(args.name, command[0], command[1:], env=env, inherit_env=args.inherit_env, cwd=args.cwd)
+    home.add_server(
+        args.name, command[0], command[1:], env=env, inherit_env=args.inherit_env, cwd=args.cwd, pins=args.pin
+    )
     print(f"Server profile {args.name!r} saved in {home.config_path}")
     if env:
         print("  Its environment values are stored in that file (0600). Prefer short-lived credentials.")
@@ -248,6 +254,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     home = _home(args)
     try:
         profile = home.server(args.server)
+        argv = profile.argv()
         path = (
             home.resolve_mandate_file(args.mandate)
             if args.mandate
@@ -277,7 +284,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         f"(expires {m.raw['expires_at']})",
         file=sys.stderr,
     )
-    proxy = McpProxy(authorizer, [profile.command, *profile.args], env=profile.process_env(), cwd=profile.cwd)
+    proxy = McpProxy(authorizer, argv, env=profile.process_env(), cwd=profile.cwd)
     import signal
 
     for name in ("SIGTERM", "SIGHUP"):
@@ -293,6 +300,80 @@ def cmd_serve(args: argparse.Namespace) -> int:
         except (OSError, ValueError):
             pass
     os._exit(code)
+
+
+# --------------------------------------------------------------- broker
+def cmd_issuer_trust(args: argparse.Namespace) -> int:
+    from .issuers import trust_issuer
+
+    scope = {
+        "principal": args.principal,
+        "agents": [a for a in args.agents.split(",") if a],
+        "servers": [x for x in args.servers.split(",") if x],
+        "max_ttl": args.max_ttl,
+    }
+    if args.not_after:
+        scope["not_after"] = args.not_after
+    key_id = trust_issuer(_home(args).root, pathlib.Path(args.public_key).read_bytes(), scope)
+    print(f"Trusted {key_id} for {scope['principal']}: agents {scope['agents']}, servers {scope['servers']}")
+    return EXIT_OK
+
+
+def cmd_tools(args: argparse.Namespace) -> int:
+    from .ops import fetch_tools
+
+    _print_json(fetch_tools(_home(args), args.server))
+    return EXIT_OK
+
+
+def cmd_remote(args: argparse.Namespace) -> int:
+    from .broker import remote
+    from .canonical import strict_loads
+
+    if args.sub == "info":
+        request: dict = {"op": "info"}
+    elif args.sub == "tools":
+        request = {"op": "tools", "server": args.server}
+    elif args.sub == "submit":
+        request = {"op": "submit", "mandate": strict_loads(pathlib.Path(args.mandate).read_bytes())}
+    elif args.all == bool(args.mandate_id):
+        _err("give a mandate id or --all")
+        return EXIT_INVALID
+    else:
+        request = {"op": "revoke", "all": True} if args.all else {"op": "revoke", "mandate_id": args.mandate_id}
+    try:
+        reply = remote(args.socket, request)
+    except OSError as exc:
+        _err(f"cannot reach the broker at {args.socket}: {exc}")
+        return EXIT_ERROR
+    if not reply.get("ok"):
+        _err(f"broker refused: {reply.get('error', 'no answer')}")
+        return EXIT_ERROR
+    _print_json(reply["tools"] if args.sub == "tools" else {k: v for k, v in reply.items() if k != "ok"})
+    return EXIT_OK
+
+
+def cmd_broker(args: argparse.Namespace) -> int:
+    from .broker import serve_socket
+
+    serve_socket(_home(args), pathlib.Path(args.socket))
+    return EXIT_OK
+
+
+def cmd_host(args: argparse.Namespace) -> int:
+    import pwd
+
+    from .broker import serve_host
+
+    uids = {int(u) if u.isdigit() else pwd.getpwnam(u).pw_uid for u in args.allow_user or []}
+    serve_host(_home(args), pathlib.Path(args.socket), uids)
+    return EXIT_OK
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    from .broker import connect
+
+    return connect(args.socket, args.server, args.agent)
 
 
 # ------------------------------------------------------------------ log
@@ -475,6 +556,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="replace a corrupt revocations.json; every mandate issued until now is revoked",
     )
+    s.add_argument("--no-issuer-key", action="store_true", help="broker home: never hold an issuer private key")
     s.set_defaults(func=cmd_init)
 
     s = sub.add_parser("doctor", help="diagnose configuration, keys, mandates and logs")
@@ -495,8 +577,40 @@ def build_parser() -> argparse.ArgumentParser:
     s = man.add_parser("issue", help="sign a policy file into a time-boxed mandate")
     s.add_argument("policy", help="policy file (.json or .toml)")
     s.add_argument("--ttl", default="1h", help="validity, e.g. 30m, 2h, 1d (max 30d; default 1h)")
+    s.add_argument("--audience", help="broker instance id the mandate is valid on (see 'agenttrust remote info')")
+    s.add_argument("--pin-tools", help="tools/list snapshot (from 'agenttrust tools' or 'remote tools') to pin")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_issue)
+
+    iss = sub.add_parser("issuer", help="trusted issuer keys and their scopes").add_subparsers(
+        dest="sub", required=True
+    )
+    s = iss.add_parser("trust", help="trust a public key, limited to a scope")
+    s.add_argument("public_key", help="PEM file (the issuer's keys/issuer_ed25519.pub)")
+    s.add_argument("--principal", required=True, help="must equal the issuer's principal")
+    s.add_argument("--agents", required=True, help="comma-separated agents it may grant to")
+    s.add_argument("--servers", required=True, help="comma-separated server profiles it may grant on")
+    s.add_argument("--max-ttl", default="8h")
+    s.add_argument("--not-after", help="RFC 3339 time after which its mandates are refused")
+    s.set_defaults(func=cmd_issuer_trust)
+
+    rem = sub.add_parser("remote", help="one-shot broker operations over its socket").add_subparsers(
+        dest="sub", required=True
+    )
+    s = rem.add_parser("info", help="show the broker instance id (the audience to sign for)")
+    s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("tools", help="list a server's tool definitions (snapshot for --pin-tools)")
+    s.add_argument("--server", required=True)
+    s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("submit", help="hand a signed mandate to the broker")
+    s.add_argument("mandate", help="mandate JSON file")
+    s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("revoke", help="revoke on the broker (append-only)")
+    s.add_argument("mandate_id", nargs="?")
+    s.add_argument("--all", action="store_true", help="every mandate issued until now")
+    s.set_defaults(func=cmd_remote)
+    for s in rem.choices.values():
+        s.add_argument("--socket", default=DEFAULT_SOCKET)
     s = man.add_parser("list", help="list mandates and their state")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_list)
@@ -536,8 +650,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--env", action="append", help="KEY=VALUE passed only to the downstream server")
     s.add_argument("--inherit-env", action="store_true", help="pass the full environment (default: minimal)")
     s.add_argument("--cwd")
-    s.add_argument("command", nargs=argparse.REMAINDER)
-    s.set_defaults(func=cmd_server_add)
+    s.add_argument("--pin", action="append", help="file whose SHA-256 must match before every launch (repeatable)")
+    s.set_defaults(func=cmd_server_add, server_command=[])  # the command comes after "--", see main()
     s = srv.add_parser("list", help="list server profiles")
     s.set_defaults(func=cmd_server_list)
 
@@ -547,6 +661,25 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--mandate", help="mandate id or file (default: newest active mandate for agent+server)")
     s.add_argument("--session", help="session binding (only needed for session-bound mandates)")
     s.set_defaults(func=cmd_serve)
+
+    s = sub.add_parser("broker", help="run the isolated broker on a Unix socket (as a dedicated OS user)")
+    s.add_argument("--socket", default=DEFAULT_SOCKET)
+    s.set_defaults(func=cmd_broker)
+
+    s = sub.add_parser("host", help="run downstream servers as this (tools) user, for the broker only")
+    s.add_argument("--socket", default="/run/agenttrust-tools/tools.sock")
+    s.add_argument("--allow-user", action="append", help="user name or uid allowed to connect (the broker)")
+    s.set_defaults(func=cmd_host)
+
+    s = sub.add_parser("connect", help="stdio MCP shim to the broker (launched by the MCP client)")
+    s.add_argument("--socket", default=DEFAULT_SOCKET)
+    s.add_argument("--server", required=True, help="server profile on the broker")
+    s.add_argument("--agent", help="select one of the identities mapped to your OS user")
+    s.set_defaults(func=cmd_connect)
+
+    s = sub.add_parser("tools", help="list a local server profile's tool definitions (snapshot for --pin-tools)")
+    s.add_argument("--server", required=True)
+    s.set_defaults(func=cmd_tools)
 
     s = sub.add_parser("log", help="show the local decision log")
     s.add_argument("-n", type=int, default=20, help="number of records (default 20)")
@@ -583,7 +716,18 @@ def main(argv: list[str] | None = None) -> int:
     from .errors import AgentTrustError
 
     parser = build_parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # `server add NAME [options] -- CMD ARGS`: split the server's command off before argparse, whose
+    # handling of positionals around "--" differs between Python versions.
+    server_command = None
+    if "--" in argv:
+        cut = argv.index("--")
+        argv, server_command = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)
+    if server_command is not None:
+        if args.func is not cmd_server_add:
+            parser.error("'--' is only used by 'server add NAME [options] -- COMMAND ARGS'")
+        args.server_command = server_command
     try:
         return args.func(args)
     except AgentTrustError as exc:

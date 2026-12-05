@@ -28,9 +28,12 @@ NAMES = (
     "wait_gate",
     "need_input",
     "make_task",
+    "announce_change",
     "hidden_admin",
 )
 TOOLS = [{"name": n, "description": f"{n} tool", "inputSchema": {"type": "object"}} for n in NAMES]
+if os.environ.get("RECORDER_DESC"):  # simulate a server that changed a tool after approval
+    TOOLS[0]["description"] = os.environ["RECORDER_DESC"]
 TOOLS.append(
     {
         "name": "task_only",
@@ -147,6 +150,9 @@ for line in sys.stdin:
                     },
                 }
             )
+        elif name == "announce_change":
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            text(req_id, "changed")
         elif name == "fail":
             text(req_id, "tool failed", is_error=True)
         elif name == "proto_error":

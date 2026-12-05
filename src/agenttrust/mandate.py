@@ -17,7 +17,7 @@ import json
 import re
 from typing import Any
 
-from .canonical import canonical_dumps
+from .canonical import canonical_dumps, sha256_hex
 from .errors import PolicyError
 from .paths import canonical_path
 from .timeutil import format_time, parse_time
@@ -42,15 +42,25 @@ TOP_LEVEL_KEYS = {
     "not_before",
     "expires_at",
     "rules",
+    "audience",
+    "tool_digests",
     "signature",
 }
-REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature"}
+# audience (optional): the broker instance a mandate is valid on; brokers require it.
+# tool_digests (optional): {tool: "sha256:<hex>"} of each granted tool's definition at issuance.
+REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature", "audience", "tool_digests"}
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SUBJECT_KEYS = {"agent", "session"}
 RULE_KEYS = {"effect", "tool", "arguments", "additional_arguments", "description"}
 
 VALUE_OPS = {"equals", "one_of"}
 PATH_OPS = {"path_equals", "path_one_of", "path_under"}
 CONSTRAINT_OPS = VALUE_OPS | PATH_OPS | {"any"}
+
+
+def tool_digest(tool: dict[str, Any]) -> str:
+    """Fingerprint of a tool definition exactly as the server lists it (for tool_digests)."""
+    return "sha256:" + sha256_hex(tool)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -87,6 +97,8 @@ class Mandate:
     rules: tuple[Rule, ...]
     signature: dict[str, Any] | None
     raw: dict[str, Any] = dataclasses.field(repr=False, compare=False)
+    audience: str | None = None
+    tool_digests: dict[str, str] | None = None
 
     def allowed_tools(self) -> set[str]:
         """Tools with at least one allow rule and no unconditional deny."""
@@ -234,6 +246,16 @@ def parse_mandate(raw: Any) -> Mandate:
     signature = raw.get("signature")
     if signature is not None and not isinstance(signature, dict):
         raise PolicyError("signature must be an object")
+    audience = _require_str(raw, "audience", pattern=_ID, max_len=128) if "audience" in raw else None
+    tool_digests = raw.get("tool_digests")
+    if tool_digests is not None:
+        granted = {r.tool for r in rules if r.effect == "allow"}
+        if (
+            not isinstance(tool_digests, dict)
+            or set(tool_digests) != granted
+            or not all(isinstance(v, str) and _DIGEST.match(v) for v in tool_digests.values())
+        ):
+            raise PolicyError("tool_digests must map every allowed tool to 'sha256:<64 hex>'")
 
     return Mandate(
         mandate_id=mandate_id,
@@ -248,6 +270,8 @@ def parse_mandate(raw: Any) -> Mandate:
         rules=rules,
         signature=signature,
         raw=raw,
+        audience=audience,
+        tool_digests=tool_digests,
     )
 
 
@@ -259,6 +283,8 @@ def build_mandate(
     issued_at: dt.datetime,
     not_before: dt.datetime,
     expires_at: dt.datetime,
+    audience: str | None = None,
+    tool_digests: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Turn a policy file (subject, server, purpose, rules) into an unsigned mandate.
 
@@ -283,6 +309,10 @@ def build_mandate(
         "expires_at": format_time(expires_at),
         "rules": policy.get("rules"),
     }
+    if audience is not None:
+        doc["audience"] = audience
+    if tool_digests is not None:
+        doc["tool_digests"] = tool_digests
     parse_mandate(doc)  # validate before anything is signed
     # Round-trip through canonical JSON so only plain JSON types remain.
     return json.loads(canonical_dumps(doc))
