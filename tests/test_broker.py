@@ -318,3 +318,11 @@ def test_revoke_refused_for_unauthorized_uid(home, broker):
 def test_malformed_ops_refused(home, broker, request_):
     path = broker((ME, "claude-code", ["rec"]))
     assert "error" in remote(path, request_)
+
+
+def test_remote_tools_snapshot_restricted(home, broker):
+    path = broker((ME, "claude-code", ["rec"]))
+    tools = remote(path, {"op": "tools", "server": "rec"})["tools"]
+    assert "echo" in {t["name"] for t in tools}
+    other = broker((ME + 1, "claude-code", ["rec"]))
+    assert "may not list" in remote(other, {"op": "tools", "server": "rec"})["error"]

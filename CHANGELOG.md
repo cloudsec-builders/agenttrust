@@ -25,6 +25,11 @@ All notable changes to this project are documented here. The format follows
     append-only and restricted to mapped uids and `revokers`.
   - Revocation state gets a strictly increasing `sequence`; a rollback seen by a running
     process is refused.
+- **Tool-definition pinning (0.3.0 milestone B4):**
+  - `agenttrust tools` and `agenttrust remote tools` snapshot a server's tool definitions.
+  - `mandate issue --pin-tools` signs their SHA-256 into `tool_digests`.
+  - A tool whose definition changed is hidden and denied, and pinned tools must be listed before
+    they can be called.
 
 ### Changed
 - Brokers only use mandates that carry their `audience` and are signed by a scoped issuer.

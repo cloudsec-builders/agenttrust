@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **B1 and B3 implemented (Linux validated), B2 and B4–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1, B3, B4 implemented, B2 and B5–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
@@ -309,14 +309,38 @@ checks passed:
 - The rollback high-water mark is not persisted (see the shortcut above).
 - Downstream servers still run as the broker user (B2).
 
-## 8. Implementation plan (0.3.0)
+## 8. B4: tool-definition pinning (implemented)
+
+```bash
+agenttrust tools --server demo-fs > tools.json            # serve mode, or:
+agenttrust remote tools --server demo-fs > tools.json     # broker mode (revokers / mapped uids only)
+agenttrust mandate issue policy.json --pin-tools tools.json [--audience brk_...]
+```
+
+The mandate then carries a signed `tool_digests` entry: the SHA-256 of each granted tool's full
+definition (name, description, schemas, annotations) as the server listed it. Issuance fails if a
+granted tool is missing from the snapshot. In a session:
+
+- a granted tool whose current definition differs is hidden from `tools/list`, and calls to it
+  are denied (`tool_definition_unverified`, not forwarded);
+- a pinned tool is callable only after this session's `tools/list` showed it unchanged;
+- `notifications/tools/list_changed` resets that, so the client must list again.
+
+This catches a server that changes a tool's description, schema or annotations after approval.
+It does **not** detect a server whose *behavior* changes while its definition stays identical.
+
+Tested in `tests/test_tool_pinning.py`: the rug pull hides `echo` and denies it while other
+tools keep working; a call before listing is denied; `list_changed` requires re-listing. B4 is
+not an OS boundary, so it adds no boundary script.
+
+## 9. Implementation plan (0.3.0)
 
 | Milestone | Content | Acceptance tests |
 |---|---|---|
 | B1 Broker core (Linux) — **done** | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
 | B2 Credentials and tools user | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
 | B3 Revocation and issuer scope — **done** | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
-| B4 Tool pinning and trusted descriptions | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
+| B4 Tool pinning — **done** (trusted descriptions dropped: pinning already guarantees the approved text) | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
 | B6 macOS | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
 | B7 Optional MRTR | Broker-held continuation state for form-mode elicitation | Forged, replayed and cross-call handles rejected; sampling still refused |
@@ -324,7 +348,7 @@ checks passed:
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 
-## 9. What 0.3.0 will still not do
+## 10. What 0.3.0 will still not do
 
 - Protect resources the agent user can reach without the broker (its own files, unauthenticated
   network services, other MCP servers).

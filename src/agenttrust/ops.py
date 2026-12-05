@@ -13,7 +13,7 @@ from .canonical import strict_loads
 from .config import Home
 from .errors import AgentTrustError, PolicyError
 from .fsutil import write_private_file
-from .mandate import Mandate, build_mandate, parse_mandate
+from .mandate import Mandate, build_mandate, parse_mandate, tool_digest
 from .revocation import RevocationStore
 from .service import load_verified_mandate
 from .signing import IssuerKey, load_trusted_keys, random_mandate_id, verify_mandate
@@ -31,6 +31,7 @@ def issue_mandate(
     now: dt.datetime | None = None,
     mandate_id: str | None = None,
     audience: str | None = None,
+    pin_tools: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], pathlib.Path]:
     """Validate a policy, sign it as a mandate and store it in the home."""
     now = (now or utcnow()).replace(microsecond=0)
@@ -44,6 +45,7 @@ def issue_mandate(
         not_before=start,
         expires_at=expires,
         audience=audience,
+        tool_digests=pin_digests(policy, pin_tools) if pin_tools is not None else None,
     )
     signed = IssuerKey.load(home.private_key_path).sign(doc)
     path = home.mandate_path(signed["mandate_id"])
@@ -130,6 +132,28 @@ def revoke(home: Home, mandate_ref: str, reason: str = "") -> tuple[str, bool]:
             {"event": "mandate_revoked", "mandate_id": mandate_id, "reason": reason[:200]}
         )
     return mandate_id, changed
+
+
+def pin_digests(policy: dict[str, Any], tools: list[dict[str, Any]]) -> dict[str, str]:
+    """Digests of every tool the policy allows, from a tools/list snapshot."""
+    by_name = {t.get("name"): t for t in tools if isinstance(t, dict)}
+    granted = {r.get("tool") for r in policy.get("rules", []) if isinstance(r, dict) and r.get("effect") == "allow"}
+    missing = sorted(str(g) for g in granted if g not in by_name)
+    if missing:
+        raise PolicyError(f"cannot pin: the server does not list granted tools {missing}")
+    return {name: tool_digest(by_name[name]) for name in granted}
+
+
+def fetch_tools(home: Home, server: str) -> list[dict[str, Any]]:
+    """Start a server profile and return its tools/list, for pinning."""
+    from .mcp.client import StdioMcpClient
+
+    profile = home.server(server)
+    # shortcut: first tools/list page only; a server that paginates makes pinning fail closed
+    # (granted tool missing), follow nextCursor if one shows up.
+    with StdioMcpClient([profile.command, *profile.args], env=profile.process_env(), cwd=profile.cwd) as c:
+        c.initialize()
+        return c.list_tools()
 
 
 def revoke_all(home: Home, reason: str = "") -> str:

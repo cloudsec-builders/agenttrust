@@ -22,7 +22,7 @@ from .audit import DecisionLog, redact_value
 from .canonical import sha256_hex, strict_loads
 from .config import Home
 from .errors import AgentTrustError, AuditError, ConfigError, PolicyError, RevocationError, SignatureError
-from .mandate import Mandate, parse_mandate
+from .mandate import Mandate, parse_mandate, tool_digest
 from .policy import Decision, deny, describe_constraints, evaluate
 from .revocation import RevocationStore
 from .signing import load_trusted_keys, verify_mandate
@@ -61,6 +61,10 @@ class AuthorizationBackend(Protocol):
     """
 
     def visible_tools(self) -> set[str]: ...
+
+    def definition_ok(self, tool: dict[str, Any]) -> bool: ...
+
+    def definitions_changed(self) -> None: ...
 
     def describe_tool(self, tool: str) -> str: ...
 
@@ -102,6 +106,7 @@ _AGENT_MESSAGES = {
     "server_mismatch": "the mandate does not cover this server",
     "invalid_arguments": "the tool arguments are malformed",
     "invalid_request": "the request is malformed",
+    "tool_definition_unverified": "this tool's current definition does not match the one the mandate was issued for",
     "revocation_state_unavailable": _GENERIC_STATE_ERROR,
     "audit_unavailable": _GENERIC_STATE_ERROR,
     "evaluation_error": _GENERIC_STATE_ERROR,
@@ -200,6 +205,8 @@ class Authorizer:
         self.revocations = revocations
         self.log = log
         self.clock = clock
+        # Pinned tools whose definition this session's tools/list showed unchanged.
+        self._verified_tools: set[str] = set()
 
     @classmethod
     def from_home(cls, home: Home, mandate_path: pathlib.Path, context: TrustedContext) -> Authorizer:
@@ -217,6 +224,21 @@ class Authorizer:
             return {}
         names = {n for r in self.mandate.rules_for(tool) for n, c in r.arguments.items() if c.op != "any"}
         return {n: redact_value(arguments[n]) for n in sorted(names) if n in arguments}
+
+    def definition_ok(self, tool: dict[str, Any]) -> bool:
+        """True unless the mandate pins this tool to a different definition."""
+        pins, name = self.mandate.tool_digests, tool.get("name")
+        if pins is None:
+            return True
+        ok = isinstance(name, str) and pins.get(name) == tool_digest(tool)
+        if ok:
+            self._verified_tools.add(name)
+        else:
+            self._verified_tools.discard(name)
+        return ok
+
+    def definitions_changed(self) -> None:
+        self._verified_tools.clear()
 
     def _is_revoked(self) -> bool:
         return self.revocations.is_revoked(self.mandate.mandate_id, self.mandate.issued_at)
@@ -239,6 +261,9 @@ class Authorizer:
                 revoked=revoked,
                 session=self.context.session,
             )
+            pins = self.mandate.tool_digests
+            if decision.allowed and pins is not None and tool not in self._verified_tools:
+                decision = deny("tool_definition_unverified", "list tools first; the definition must match the pin")
         except RevocationError as exc:
             decision = deny("revocation_state_unavailable", str(exc))
         except Exception as exc:  # noqa: BLE001 - any evaluation failure must deny
