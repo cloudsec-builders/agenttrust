@@ -366,7 +366,7 @@ Pinned files must not be writable by the tools user or the agent; otherwise ther
 between the check and the launch.
 
 Validated by `tools/boundary-checks/broker_isolation.sh`, now with five users (adds
-`agenttrust-tools`). Run locally in a Debian container on 2026-12-05, all 29 checks passed:
+`agenttrust-tools`). Run locally in a Debian container on 2026-12-05, all 28 checks passed:
 
 - the server credential is only in the tools home;
 - neither the broker nor the agent can read it, or the running server's environment;
