@@ -150,6 +150,14 @@ def admin_op(home: Home, uid: int, hello: dict[str, Any]) -> dict[str, Any]:
         if set(hello) != {"op", "mandate"} or not isinstance(hello["mandate"], dict):
             raise BrokerError('submit needs {"op": "submit", "mandate": {...}}')
         return {"ok": True, **submit_mandate(home, hello["mandate"])}
+    if op == "tools":
+        if set(hello) != {"op", "server"} or not isinstance(hello["server"], str):
+            raise BrokerError('tools needs {"op": "tools", "server": str}')
+        if uid not in load_revokers(home):  # it starts the downstream server
+            raise BrokerError(f"uid {uid} may not list server tools")
+        from .ops import fetch_tools
+
+        return {"ok": True, "tools": fetch_tools(home, hello["server"])}
     if op == "revoke":
         if uid not in load_revokers(home):
             raise BrokerError(f"uid {uid} may not revoke")

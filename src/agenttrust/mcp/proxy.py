@@ -501,6 +501,8 @@ class McpProxy:
             self.client.send({"jsonrpc": "2.0", "id": msg["id"], "method": method})
             return
         if method in SERVER_NOTIFICATIONS:
+            if method == "notifications/tools/list_changed":
+                self.backend.definitions_changed()  # pinned tools must be listed again
             self.client.send(msg)
 
     def _relay_response(self, pending: Pending, msg: dict[str, Any]) -> None:
@@ -594,7 +596,7 @@ class McpProxy:
                 name = tool.get("name") if isinstance(tool, dict) else None
                 execution = tool.get("execution") if isinstance(tool, dict) else None
                 needs_task = isinstance(execution, dict) and execution.get("taskSupport") == "required"
-                if isinstance(name, str) and name in visible and not needs_task:
+                if isinstance(name, str) and name in visible and not needs_task and self.backend.definition_ok(tool):
                     kept.append(self._annotate(tool))
                 else:
                     hidden.append(name if isinstance(name, str) else "?")

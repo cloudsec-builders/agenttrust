@@ -67,7 +67,10 @@ def cmd_mandate_issue(args: argparse.Namespace) -> int:
 
     home = _home(args)
     policy = load_policy_file(pathlib.Path(args.policy))
-    signed, path = issue_mandate(home, policy, ttl=args.ttl, audience=args.audience)
+    from .canonical import strict_loads
+
+    pins = strict_loads(pathlib.Path(args.pin_tools).read_bytes()) if args.pin_tools else None
+    signed, path = issue_mandate(home, policy, ttl=args.ttl, audience=args.audience, pin_tools=pins)
     if args.json:
         _print_json(signed)
     else:
@@ -315,12 +318,21 @@ def cmd_issuer_trust(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_tools(args: argparse.Namespace) -> int:
+    from .ops import fetch_tools
+
+    _print_json(fetch_tools(_home(args), args.server))
+    return EXIT_OK
+
+
 def cmd_remote(args: argparse.Namespace) -> int:
     from .broker import remote
     from .canonical import strict_loads
 
     if args.sub == "info":
         request: dict = {"op": "info"}
+    elif args.sub == "tools":
+        request = {"op": "tools", "server": args.server}
     elif args.sub == "submit":
         request = {"op": "submit", "mandate": strict_loads(pathlib.Path(args.mandate).read_bytes())}
     elif args.all == bool(args.mandate_id):
@@ -336,7 +348,7 @@ def cmd_remote(args: argparse.Namespace) -> int:
     if not reply.get("ok"):
         _err(f"broker refused: {reply.get('error', 'no answer')}")
         return EXIT_ERROR
-    _print_json({k: v for k, v in reply.items() if k != "ok"})
+    _print_json(reply["tools"] if args.sub == "tools" else {k: v for k, v in reply.items() if k != "ok"})
     return EXIT_OK
 
 
@@ -555,6 +567,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("policy", help="policy file (.json or .toml)")
     s.add_argument("--ttl", default="1h", help="validity, e.g. 30m, 2h, 1d (max 30d; default 1h)")
     s.add_argument("--audience", help="broker instance id the mandate is valid on (see 'agenttrust remote info')")
+    s.add_argument("--pin-tools", help="tools/list snapshot (from 'agenttrust tools' or 'remote tools') to pin")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_mandate_issue)
 
@@ -575,6 +588,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s = rem.add_parser("info", help="show the broker instance id (the audience to sign for)")
     s.set_defaults(func=cmd_remote)
+    s = rem.add_parser("tools", help="list a server's tool definitions (snapshot for --pin-tools)")
+    s.add_argument("--server", required=True)
+    s.set_defaults(func=cmd_remote)
     s = rem.add_parser("submit", help="hand a signed mandate to the broker")
     s.add_argument("mandate", help="mandate JSON file")
     s.set_defaults(func=cmd_remote)
@@ -582,7 +598,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("mandate_id", nargs="?")
     s.add_argument("--all", action="store_true", help="every mandate issued until now")
     s.set_defaults(func=cmd_remote)
-    for s in (rem.choices["info"], rem.choices["submit"], rem.choices["revoke"]):
+    for s in rem.choices.values():
         s.add_argument("--socket", default=DEFAULT_SOCKET)
     s = man.add_parser("list", help="list mandates and their state")
     s.add_argument("--json", action="store_true")
@@ -644,6 +660,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--server", required=True, help="server profile on the broker")
     s.add_argument("--agent", help="select one of the identities mapped to your OS user")
     s.set_defaults(func=cmd_connect)
+
+    s = sub.add_parser("tools", help="list a local server profile's tool definitions (snapshot for --pin-tools)")
+    s.add_argument("--server", required=True)
+    s.set_defaults(func=cmd_tools)
 
     s = sub.add_parser("log", help="show the local decision log")
     s.add_argument("-n", type=int, default=20, help="number of records (default 20)")
