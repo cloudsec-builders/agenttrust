@@ -2,7 +2,7 @@
 
 **Signed, time-boxed, revocable permissions for AI agent tool calls, enforced by a local MCP proxy.**
 
-By CloudSec Builders. Status: **alpha (0.2.0)**. Free, local, MIT-licensed. No account, no hosted
+By CloudSec Builders. Status: **alpha (0.2.1, security hardening release)**. Free, local, MIT-licensed. No account, no hosted
 service, no telemetry, no AI model in the decision path.
 
 AI coding agents (Claude Code, Codex, ...) call tools through the Model Context Protocol (MCP).
@@ -15,14 +15,14 @@ every tool call:
 | Which agent is acting? | The identity is fixed by the developer in the MCP client configuration (`--agent`), never taken from the agent's messages. |
 | Who authorized it? | Each mandate is signed with Ed25519 by a local issuer key and names its issuing principal. |
 | What exactly may it do? | An allowlist of tools **and argument values** (exact values, exact paths, path prefixes). Everything else is denied. |
-| Until when? | Every mandate expires (default 1 hour, maximum 30 days) and can be revoked at any moment. |
-| Can it be prevented and audited? | Denied calls never reach the MCP server. Every decision is written to a hash-chained local log. |
+| Until when? | Every mandate expires (default 1 hour, maximum 30 days) and can be revoked. Revocation stops calls not yet forwarded; it does not cancel operations already running. |
+| Can it be prevented and audited? | Denied calls never reach the MCP server. Each call's decision, forwarding and reported outcome are written to a hash-chained local log (a journal, not tamper-proof evidence). |
 
 ```text
 Claude Code / Codex ──stdio──▶ agenttrust serve ──stdio──▶ real MCP server
                                │  ├─ signed mandate (verified at start)
-                               │  ├─ revocation list (checked on every call)
-                               │  └─ decision log (every call, hash-chained)
+                               │  ├─ revocation list (checked before deciding and again before forwarding)
+                               │  └─ decision log (decision, forward, outcome; hash-chained)
                                └─ denied calls are answered here and never forwarded
 ```
 
@@ -40,7 +40,7 @@ agenttrust demo run
 ```
 
 The demo starts the real proxy in front of a synthetic file server and drives it over MCP like an
-agent would. It checks 20 behaviors, including:
+agent would. It checks 21 behaviors, including:
 
 ```text
 [PASS]   2. Read a permitted file (README.md)                         allowed
@@ -91,15 +91,28 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
 
 ## What AgentTrust guarantees, and what it does not
 
-**Guaranteed, for tool calls that go through `agenttrust serve`:**
+> **AgentTrust 0.2.1 does not protect capabilities reachable outside its MCP enforcement boundary.**
+> Shells, other MCP servers, direct network or API access, and any credential the agent can read are
+> outside it.
+
+**Guaranteed, for tool calls that go through `agenttrust serve` (each item has regression tests):**
 
 - A call is forwarded only if a valid, signed, unexpired, unrevoked mandate for the configured agent
   and server contains an allow rule whose argument constraints all match, and no deny rule matches.
-- Every other outcome is a denial. This includes errors, malformed input, unreadable revocation
-  state, an unwritable decision log, and a crashed downstream server.
-- Revocation and expiry apply to running sessions on the next call.
-- Non-tool MCP features that could bypass tool policy are refused: resources, prompts, completions,
-  tasks, and server-initiated sampling.
+- Only `name`, `arguments` and an allowlist of `_meta` keys are forwarded. Multi-round-trip
+  continuations (`inputResponses`, `requestState`), task augmentation (`task`) and unknown fields
+  are rejected before reaching the server. Results that ask for more input or start a task are
+  not relayed. The supported surface is listed in [docs/MCP_INTEGRATION.md](docs/MCP_INTEGRATION.md).
+- Every other outcome is a denial or an error. This includes malformed input, unsupported
+  protocol versions, unreadable or missing revocation state, an unwritable decision log, and a
+  crashed downstream server.
+- Revocation and expiry are checked before the decision and again immediately before forwarding.
+  A revocation stops every call not yet forwarded. **Operations already forwarded are not
+  cancelled.** Their results are relayed and logged as having finished after the revocation.
+- Recovering lost or corrupt revocation state never re-enables a revoked mandate. Every mandate
+  issued before the recovery is revoked, in one atomic step.
+- Non-tool MCP features and server-initiated requests (resources, prompts, completions, tasks,
+  sampling, elicitation, roots) are refused.
 - No language model takes part in any decision.
 
 **Not guaranteed (read [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)):**
@@ -127,6 +140,7 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
 [Getting started](docs/GETTING_STARTED.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Threat model](docs/THREAT_MODEL.md) ·
+[Broker architecture (0.3.0 design)](docs/BROKER_ARCHITECTURE.md) ·
 [Policy reference](docs/POLICY_REFERENCE.md) ·
 [MCP integration](docs/MCP_INTEGRATION.md) ·
 [Claude Code](docs/CLAUDE_CODE.md) ·

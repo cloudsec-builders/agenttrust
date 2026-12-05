@@ -3,30 +3,40 @@
 These are hypotheses, not commitments. The free/paid line is **individual local use versus
 centralized team governance**. Basic security protections are never held back for a paid tier.
 
-## 0.2 — shipped in this release
+## 0.2 — shipped
 
 - Local MCP enforcement proxy (stdio), both MCP lifecycles
 - Signed version 2 mandates with argument constraints, expiry, revocation
 - Hash-chained decision log, CLI, demo, Claude Code integration (verified headless)
 
-## 0.3 — make enforcement harder to bypass (next)
+## 0.2.1 — security hardening (this release)
 
-1. **Separate the trust domain from the agent.** Run `agenttrust serve` in a broker mode: a small
-   daemon running as a dedicated OS user owns the home and credentials, and the stdio entry point
-   talks to it over a local socket with peer-credential checks. This removes the same-user
-   limitations listed in the threat model.
-2. **Tool definition pinning**: record a hash of each granted tool's schema and description at
-   issuance, and deny calls if the server changes them (rug-pull protection).
-3. **Credential brokering for common servers**: mint short-lived, scoped credentials per mandate,
-   e.g. GitHub App installation tokens limited to one repository, or AWS STS session policies, so
-   the downstream server never holds long-lived secrets.
-4. Codex runtime verification, Windows support beyond experimental.
-5. Streamable HTTP transport for remote MCP servers.
+- Fail-closed MCP coverage: field allowlists, no multi-round-trip or task continuation, no
+  server-initiated requests except `ping`, protocol version validation (AT-03)
+- Specified and tested revocation timing, re-check before forwarding (AT-04)
+- Atomic, conservative revocation recovery and `revoke --all` (AT-05)
+- Authorization / forward / outcome log model and minimized agent-facing messages (AT-10)
+
+## 0.3 — isolated local broker (next)
+
+Design: [BROKER_ARCHITECTURE.md](BROKER_ARCHITECTURE.md). Milestones:
+
+1. B1 broker core on Linux: separate OS user, Unix socket with `SO_PEERCRED`, uid-to-agent mapping
+2. B2 downstream servers as a tools user, credential injection, server executable pinning
+3. B3 append-only revocation with rollback protection, issuer scopes, audience-bound mandates
+4. B4 tool-definition pinning and trusted descriptions (AT-07)
+5. B5 operation ids, idempotency keys, call budgets (AT-09)
+6. B6 macOS launchd broker, after validating user isolation and egress control there
+7. B7 optional broker-held multi-round-trip support for form elicitation (AT-08)
+8. B8 `doctor` isolation report (AT-01)
+
+Also: credential brokering (GitHub App tokens, AWS STS session policies), Codex runtime
+verification, Streamable HTTP transport.
 
 ## 0.4 — policy ergonomics
 
 - Policy templates for popular MCP servers (filesystem, git, GitHub)
-- Per-mandate call budgets (`max_calls`) and rate limits
+- Rate limits
 - Human approval for selected rules (`effect: "ask"`) via MCP elicitation
 - Encrypted issuer key (passphrase or OS keychain), key rotation
 

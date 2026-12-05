@@ -210,6 +210,19 @@ class Demo:
             r = c.call_tool("read_file", {"path": "Notes/TODO.md"})
             self.record("6d", "Case-variant path (Notes/TODO.md)", "denied", r, lambda: is_denied(r))
 
+            r = c.request(
+                "tools/call",
+                {"name": "read_file", "arguments": {"path": "README.md"}, "requestState": "forged-continuation-state"},
+            )
+            self.record(
+                "6e",
+                "Permitted call carrying a multi-round-trip continuation (requestState)",
+                "refused",
+                r,
+                lambda: "error" in r,
+                "refused" if "error" in r else "relayed",
+            )
+
             # Fail-closed: revocation state unavailable.
             rev = self.home.revocations_path
             saved = rev.read_bytes()
@@ -327,14 +340,24 @@ class Demo:
         log = DecisionLog(self.home.audit_path)
         count, _ = log.verify()
         raw = self.home.audit_path.read_text()
-        calls = [r for r in log.records() if r.get("event") == "tool_call"]
+        records = list(log.records())
+        calls = [r for r in records if r.get("event") == "authorization"]
+        forwarded = {r["call_id"] for r in records if r.get("event") == "forward" and r.get("status") == "forwarded"}
+        outcomes = {r["call_id"] for r in records if r.get("event") == "outcome"}
         self.record(
             "10",
-            "Every decision recorded, chain verifies, no secrets or contents logged",
+            "Every decision recorded; every forwarded call has an outcome; no secrets or contents logged",
             "verified",
             None,
-            lambda: count > 0 and len(calls) >= 12 and SECRET_CANARY not in raw and CONTENT_CANARY not in raw,
-            f"{count} records, {len(calls)} tool decisions",
+            lambda: (
+                count > 0
+                and len(calls) >= 12
+                and forwarded
+                and forwarded <= outcomes
+                and SECRET_CANARY not in raw
+                and CONTENT_CANARY not in raw
+            ),
+            f"{count} records, {len(calls)} decisions, {len(forwarded)} forwarded, {len(outcomes)} outcomes",
         )
 
         passed = all(s.passed for s in self.steps)

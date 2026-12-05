@@ -151,7 +151,7 @@ def test_log_never_contains_raw_arguments_or_secrets(home):
     a.authorize_tool_call("read_file", {"path": f"token={secret}"})
     raw = home.audit_path.read_text()
     assert secret not in raw and "body-canary" not in raw
-    rec = [r for r in DecisionLog(home.audit_path).records() if r.get("event") == "tool_call"]
+    rec = [r for r in DecisionLog(home.audit_path).records() if r.get("event") == "authorization"]
     assert rec[0]["constrained_values"] == {"path": "notes/TODO.md"}
     assert rec[0]["argument_names"] == ["content", "path"]
     assert rec[1]["constrained_values"]["path"]["redacted"] is True
@@ -179,6 +179,6 @@ def test_reinit_after_lost_revocation_state_revokes_existing_mandates(home):
     revoke(home, a["mandate_id"])
     home.revocations_path.unlink()
     actions = home.initialize()
-    assert any("revoked 2 existing" in x for x in actions)
+    assert any("every mandate issued at or before" in x for x in actions)
     store = RevocationStore(home.revocations_path)
     assert store.is_revoked(a["mandate_id"]) and store.is_revoked(b["mandate_id"])

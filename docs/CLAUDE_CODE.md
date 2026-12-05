@@ -10,6 +10,7 @@ AgentTrust registers as one such server and launches the real server behind it.
 | Claude Code 2.1.334 (macOS), headless `claude -p` with `--strict-mcp-config --mcp-config <file>` against `agenttrust serve` + demo server | **Verified manually on 2026-12-02** (see below) |
 | `claude mcp add --transport stdio --scope local NAME -- COMMAND ...` syntax | Taken from the official Claude Code MCP documentation. The generated command was not run, so the user's Claude Code configuration stayed unchanged. |
 | Interactive sessions, `/mcp` reconnect, project `.mcp.json` approval prompt | Not tested. Behavior as documented by Anthropic. |
+| AgentTrust 0.2.1 with Claude Code 2.1.334 (same headless setup) | **Re-verified on 2026-12-03.** Claude Code's requests pass the stricter 0.2.1 field allowlist unchanged: allowed read and write succeeded, the unauthorized write was denied, and the log shows `ALLOW` → `FWD` → `OUT outcome=completed` for each allowed call. |
 | Protocol-level behavior (both MCP lifecycles) | Covered by automated tests with the official MCP Python SDK (`tests/test_sdk_interop.py`) |
 
 Observed in the verified run (model `haiku`, built-in tools disabled with `--disallowedTools`):
@@ -94,6 +95,16 @@ claude -p "Using only the agenttrust-demo tools: read README.md, write notes/TOD
   --disallowedTools Bash Edit Write Read Glob Grep WebFetch WebSearch
 agenttrust log
 ```
+
+## What 0.2.1 deliberately does not relay
+
+Through the AgentTrust server, Claude Code will not receive:
+
+- elicitation prompts, `roots/list`, sampling requests or tasks from the downstream server;
+- results that ask for more input (`input_required`).
+
+Tools that need these features will fail with an AgentTrust message instead of running partially.
+This is intentional (fail closed). See [MCP_INTEGRATION.md](MCP_INTEGRATION.md).
 
 ## Troubleshooting
 

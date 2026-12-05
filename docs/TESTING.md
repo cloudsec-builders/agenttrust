@@ -18,20 +18,32 @@ agenttrust demo run                 # scripted end-to-end demo
 | `tests/test_bypass_limitations.py` | Characterization tests that **document** bypasses outside the proxy boundary (same-user access to the home) |
 | `tests/test_cli_and_demo.py` | Complete CLI workflow, `doctor`, TOML policies, `demo setup`, example policies, the end-to-end demo |
 | `tests/test_sdk_interop.py` | Official MCP SDK client through the proxy to an SDK server (2026-07-28 and handshake era) and to the demo server (fallback to `initialize`); resource bypass attempt |
+| `tests/test_mcp_coverage.py` | AT-03: continuation fields, task fields, unknown fields, `_meta` and capability stripping, `input_required`/task results, server-initiated requests, protocol version validation (asserted against what the downstream server received) |
+| `tests/test_revocation_timing.py` | AT-04: revocation and expiry at each stage of a call, with deterministic hooks (in-process proxy) and a gate-controlled downstream tool |
+| `tests/test_revocation_recovery.py` | AT-05: atomic recovery, interrupted recovery, concurrent authorization during recovery, in-memory mandates with deleted files, multi-process revocations, state format validation |
+| `tests/test_audit_model.py` | AT-10: authorization/forward/outcome records, outcome classes, no arguments or results in the log, minimized agent-facing messages |
 | `tests/test_legacy_v1.py` | Version 1 behavior and CLI exit codes, unchanged from 0.1.0 |
 
 `tests/servers/recorder_server.py` is a stdlib MCP server that records every message it receives.
 The proxy tests use it to assert what did *not* reach the downstream server.
 
-## Results for this release
+## Results for this release (0.2.1)
 
-Run locally on macOS 15 (x86_64) on 2026-12-02:
+Run locally on macOS 15.7 (x86_64) on 2026-12-03, including the MCP SDK 2.3.0 interop tests. Ruff lint and
+format checks clean; `agenttrust demo run`: 21/21.
 
 | Python | Result |
 |---|---|
-| 3.11.18 | all passed |
-| 3.13.18 | all passed |
-| 3.15.0 | all passed |
+| 3.11.18 | 211 passed |
+| 3.13.18 | 211 passed |
+| 3.15.0 | 211 passed |
+
+Regression evidence: the four new 0.2.1 test files were also run against the unmodified 0.2.0 code.
+38 of their 48 tests failed there, including every continuation and capability test and the
+recovery scenario that re-enabled a revoked mandate. They pass on 0.2.1.
+
+Boundary experiments for the 0.3.0 design are scripts, not CI tests: `tools/boundary-checks/`
+(results recorded in [BROKER_ARCHITECTURE.md](BROKER_ARCHITECTURE.md)).
 
 GitHub Actions runs Linux 3.11 to 3.14, macOS 3.13, Windows 3.13 (experimental, allowed to fail),
 lint, and a minimal install without the MCP SDK.

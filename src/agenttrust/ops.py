@@ -99,7 +99,7 @@ def mandate_status(home: Home, path: pathlib.Path, now: dt.datetime | None = Non
         except AgentTrustError as exc:
             signature = f"INVALID: {exc}"
     try:
-        revoked = RevocationStore(home.revocations_path).is_revoked(mandate.mandate_id)
+        revoked = RevocationStore(home.revocations_path).is_revoked(mandate.mandate_id, mandate.issued_at)
     except AgentTrustError as exc:
         return MandateStatus(path, mandate, signature, "invalid", str(exc))
     if not signature.startswith("valid"):
@@ -128,6 +128,16 @@ def revoke(home: Home, mandate_ref: str, reason: str = "") -> tuple[str, bool]:
             {"event": "mandate_revoked", "mandate_id": mandate_id, "reason": reason[:200]}
         )
     return mandate_id, changed
+
+
+def revoke_all(home: Home, reason: str = "") -> str:
+    """Revoke every mandate issued until now, including ones not stored locally."""
+    cutoff = RevocationStore(home.revocations_path).revoke_all_issued_before()
+    with _quiet():
+        DecisionLog(home.audit_path).append(
+            {"event": "mandates_revoked_before", "cutoff": cutoff, "reason": reason[:200]}
+        )
+    return cutoff
 
 
 def load_for_check(home: Home, ref: str) -> Mandate:

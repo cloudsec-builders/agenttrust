@@ -66,7 +66,7 @@ signing).
 
 The first step that applies decides:
 
-1. revoked → `revoked`
+1. revoked (listed, or `issued_at` at or before a revocation cutoff set by recovery or `revoke --all`) → `revoked`
 2. before `not_before` → `not_yet_valid`; at or after `expires_at` → `expired`
 3. agent differs → `agent_mismatch`; session differs (if bound) → `session_mismatch`; server
    differs → `server_mismatch`
@@ -77,6 +77,7 @@ The first step that applies decides:
 7. the tool has allow rules, but none matched → `argument_not_permitted`
 8. otherwise → `tool_not_permitted`
 
+Revocation and expiry are checked again immediately before forwarding (see THREAT_MODEL.md, AT-04).
 In addition, the decision service denies with `revocation_state_unavailable` if the revocation file
 cannot be read, `audit_unavailable` if an allow cannot be logged, and `evaluation_error` on any
 unexpected error.

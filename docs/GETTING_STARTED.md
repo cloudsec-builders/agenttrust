@@ -89,8 +89,13 @@ starts. After issuing a new mandate, reconnect the MCP server (in Claude Code: `
 
 ## 7. Revoke and review
 
+A revocation stops every call of that mandate that has not been forwarded yet, including calls in
+running sessions. It does not cancel an operation already running on the downstream server.
+
+
 ```bash
 agenttrust revoke <mandate-id> --reason "task done"
+agenttrust revoke --all --reason "incident"   # every mandate issued until now
 agenttrust log -n 50                     # human-readable
 agenttrust log --decision deny --json    # machine-readable
 agenttrust log verify                    # check the hash chain
@@ -108,7 +113,7 @@ revocation state, the log chain, server commands, and the signature and state of
 | Symptom | Cause / fix |
 |---|---|
 | MCP server shows as failed in the client | Run the `serve` command from `mcp-config` by hand. Its stderr explains: no active mandate, signature invalid, unknown server profile, agent mismatch. Check `agenttrust log` for `serve_refused`. |
-| Every call is denied with `revocation_state_unavailable` | `revocations.json` is missing or corrupt. Restore it from a backup if you can. If it is missing, `agenttrust init` recreates it and **revokes every existing mandate** (the old state is unknown), so issue fresh mandates afterwards. |
+| Every call is denied with `revocation_state_unavailable` | `revocations.json` is missing or corrupt. Restore it from a backup if you can. Otherwise run `agenttrust init` (missing) or `agenttrust init --recover-revocations` (corrupt). Recovery revokes **every mandate issued until now**, in one atomic step, so issue fresh mandates afterwards. |
 | Every allowed call is denied with `audit_unavailable` | The decision log cannot be written or its last line is corrupt. `agenttrust log verify` shows where. |
 | `argument_not_permitted` for a call you expected to pass | Extra arguments are denied by default. Compare with `agenttrust mandate inspect`, or set `"additional_arguments": "allow"` deliberately. |
 | `pip install` tries to compile Rust | No prebuilt `cryptography` wheel for your platform. Use `pip install --only-binary cryptography .`. |
