@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **B1 implemented (Linux validated), B2–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1 and B3 implemented (Linux validated), B2 and B4–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
@@ -230,8 +230,8 @@ The broker protects only capabilities whose access requires something the agent 
 ```bash
 sudo useradd --system --create-home agenttrust
 sudo python3 -m venv /opt/agenttrust/venv && sudo /opt/agenttrust/venv/bin/pip install .
-sudo -u agenttrust /opt/agenttrust/venv/bin/agenttrust --home /var/lib/agenttrust/home init
-# server profiles, policies and mandates: run as the agenttrust user, as before
+sudo -u agenttrust /opt/agenttrust/venv/bin/agenttrust --home /var/lib/agenttrust/home init --no-issuer-key
+# server profiles as the agenttrust user; mandates are issued by the human and submitted (section 7)
 sudo -u agenttrust tee /var/lib/agenttrust/home/broker.toml <<'TOML'
 [[clients]]
 uid = 1002              # the OS user the agent runs as
@@ -258,18 +258,64 @@ unmapped intruder as three Linux users, all 12 checks passed:
 **Limits of B1:**
 
 - Downstream servers still run as the broker user (B2 adds a tools user).
-- The issuer key is still in the broker home: the broker owner can mint mandates (B3).
-- Revocation over the socket is not available yet; revoke as the broker user.
+- Issuer key custody and revocation over the socket: done in B3 (section 7).
 - macOS: only the same-user path is tested (`LOCAL_PEERCRED`). No launchd deployment is
   validated (B6).
 
-## 7. Implementation plan (0.3.0)
+## 7. B3: key custody, issuer scopes, audience, socket revocation (implemented)
+
+The broker home is created key-less (`agenttrust init --no-issuer-key`). A marker prevents a later
+`init` from creating a key there. Mandates are issued in the human's own account and handed over
+the socket:
+
+```bash
+# broker admin: trust the human's public key, limited to a scope
+sudo -u agenttrust agenttrust --home /var/lib/agenttrust/home issuer trust alice.pub \
+  --principal human:alice --agents claude-code --servers demo-fs --max-ttl 8h
+# human (own account, own key):
+agenttrust remote info                                   # -> instance_id (the audience)
+agenttrust mandate issue policy.json --ttl 2h --audience brk_... --json > m.json
+agenttrust remote submit m.json
+agenttrust remote revoke <mandate-id>                    # or --all
+```
+
+- **Submit:** anyone may submit. The broker stores a mandate only if a trusted key with a scope
+  signed it, its issuer, agents, servers, TTL and issuance date fit that scope, and its
+  `audience` is this broker's instance id. Mandates are immutable: a different mandate under an
+  existing id is refused.
+- **Sessions:** a session only uses mandates that pass the same checks. Mandates without scope or
+  audience are ignored.
+- **Revocation over the socket:** allowed for mapped client uids and `revokers = [...]` in
+  `broker.toml`. There is no operation that removes a revocation.
+- **Rollback:** every published revocation state carries a strictly increasing `sequence`. A
+  process that has read a higher sequence refuses a lower one (e.g. an old copy restored).
+  Shortcut: the high-water mark is per process, so a restarted broker accepts the state it finds.
+
+Validated by `tools/boundary-checks/broker_isolation.sh`, which now uses four users (broker,
+alice the issuer, agent1, intruder). Run locally in a Debian container on 2026-12-05, all 18
+checks passed:
+
+- the broker home holds no private key;
+- a scoped, bound mandate is accepted, while out-of-scope and agent self-signed mandates are
+  refused;
+- the agent cannot add a trusted key or rewrite revocations;
+- revocation over the socket works for the issuer and is refused for the intruder;
+- a restored old revocation state is refused.
+
+**Remaining limits:**
+
+- Whoever administers the broker user can still change `issuers.json` and the trust store.
+  That is the intended authority, not the agent.
+- The rollback high-water mark is not persisted (see the shortcut above).
+- Downstream servers still run as the broker user (B2).
+
+## 8. Implementation plan (0.3.0)
 
 | Milestone | Content | Acceptance tests |
 |---|---|---|
 | B1 Broker core (Linux) — **done** | `agenttrustd` + `agenttrust connect`, Unix socket with `SO_PEERCRED`, uid→agent mapping, 0.2.1 proxy logic behind the socket, systemd unit | Integration tests in a Linux VM with three users: the agent cannot read state, `/proc` or memory; peer uid enforced; the agent cannot spoof another identity |
 | B2 Credentials and tools user | Downstream processes as a tools user, credential injection, server executable pinning | The agent cannot read credentials from any file, environment or process; a pinned digest mismatch refuses launch |
-| B3 Revocation and issuer scope | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
+| B3 Revocation and issuer scope — **done** | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
 | B4 Tool pinning and trusted descriptions | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
 | B6 macOS | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
@@ -278,7 +324,7 @@ unmapped intruder as three Linux users, all 12 checks passed:
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 
-## 8. What 0.3.0 will still not do
+## 9. What 0.3.0 will still not do
 
 - Protect resources the agent user can reach without the broker (its own files, unauthenticated
   network services, other MCP servers).

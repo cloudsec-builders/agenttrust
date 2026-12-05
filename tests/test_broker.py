@@ -16,7 +16,9 @@ import time
 import pytest
 
 from agenttrust.broker import BrokerError, ClientGrant, peer_credentials, select_identity, serve_socket
+from agenttrust.config import Home
 from agenttrust.errors import ConfigError
+from agenttrust.issuers import trust_issuer
 from agenttrust.mcp.client import StdioMcpClient, is_denied, result_text
 from agenttrust.ops import issue_mandate
 from conftest import log_records, recorder_policy, subprocess_env
@@ -55,6 +57,18 @@ def broker(home, recorder, sock_dir):
         raise AssertionError("broker did not start")
 
     return start
+
+
+SCOPE = {"principal": "local:test", "agents": ["claude-code"], "servers": ["rec"], "max_ttl": "1h"}
+
+
+def broker_mandate(home, policy=None, audience="self", ttl="10m"):
+    """Issue a mandate the B3 way: scoped issuer key, bound to the broker instance."""
+    if not (home.root / "issuers.json").exists():
+        trust_issuer(home.root, home.public_key_path.read_bytes(), SCOPE)
+    return issue_mandate(
+        home, policy or recorder_policy(), ttl=ttl, audience=home.instance_id() if audience == "self" else audience
+    )[0]
 
 
 def shim(path, server="rec", agent=None):
@@ -107,7 +121,7 @@ def test_ambiguous_identity_requires_selection():
 
 
 def test_session_through_broker(home, broker):
-    issue_mandate(home, recorder_policy())
+    broker_mandate(home)
     path = broker((ME, "claude-code", ["rec"]))
     with shim(path) as c:
         c.initialize()
@@ -127,7 +141,7 @@ def test_session_through_broker(home, broker):
     ],
 )
 def test_broker_refuses(home, broker, clients, server, agent, message):
-    issue_mandate(home, recorder_policy())
+    broker_mandate(home)
     path = broker(*clients)
     c = shim(path, server, agent)
     c.start()
@@ -142,7 +156,7 @@ def test_broker_refuses(home, broker, clients, server, agent, message):
     [b'{"server": "rec", "uid": 0}\n', b'{"server": "rec", "agent": "claude-code", "agent": "x"}\n', b"garbage\n"],
 )
 def test_spoofed_or_malformed_hello_refused(home, broker, hello):
-    issue_mandate(home, recorder_policy())
+    broker_mandate(home)
     path = broker((ME, "claude-code", ["rec"]))
     with socket.socket(socket.AF_UNIX) as s:
         s.connect(path)
@@ -170,3 +184,137 @@ def test_broker_needs_mapping_and_refuses_non_socket_path(home, sock_dir):
     blocker.write_text("x")
     with pytest.raises(BrokerError, match="not a socket"):
         serve_socket(home, blocker)
+
+
+# ----------------------------------------------------------------- B3
+
+
+def remote(path, request):
+    from agenttrust.broker import remote as _remote
+
+    return _remote(path, request)
+
+
+@pytest.fixture
+def human(tmp_path):
+    """A separate issuer home (the human), whose key the broker trusts with a scope."""
+    h = Home(tmp_path / "human")
+    h.initialize(principal="human:alice")
+    return h
+
+
+def trust_human(home, human, **overrides):
+    trust_issuer(home.root, human.public_key_path.read_bytes(), {**SCOPE, "principal": "human:alice", **overrides})
+
+
+def test_unscoped_or_unbound_mandates_not_used_by_broker(home, broker):
+    issue_mandate(home, recorder_policy())  # B1-style: no scope, no audience
+    path = broker((ME, "claude-code", ["rec"]))
+    c = shim(path)
+    c.start()
+    assert c.proc.wait(timeout=10) == 1
+    c.close()
+    assert any("no active mandate" in line for line in c.stderr_lines)
+
+
+def test_info_returns_instance_id(home, broker):
+    path = broker((ME, "claude-code", ["rec"]))
+    assert remote(path, {"op": "info"}) == {"ok": True, "instance_id": home.instance_id()}
+
+
+def test_submit_accepts_scoped_bound_mandate_and_session_works(home, human, broker):
+    trust_human(home, human)
+    path = broker((ME, "claude-code", ["rec"]))
+    signed, _ = issue_mandate(human, recorder_policy(), audience=home.instance_id())
+    reply = remote(path, {"op": "submit", "mandate": signed})
+    assert reply["ok"] and reply["mandate_id"] == signed["mandate_id"]
+    assert remote(path, {"op": "submit", "mandate": signed})["ok"]  # identical resubmit is fine
+    with shim(path) as c:
+        c.initialize()
+        assert not is_denied(c.call_tool("echo", {"msg": "hi"}))
+
+
+@pytest.mark.parametrize(
+    "case,message",
+    [
+        ("unsigned", "not signed"),
+        ("untrusted", "untrusted key"),
+        ("other_server", "does not cover server"),
+        ("too_long", "max_ttl"),
+        ("wrong_audience", "is not this broker"),
+        ("no_audience", "is not this broker"),
+        ("tampered", "signature is invalid"),
+        ("principal", "does not match"),
+    ],
+)
+def test_submit_refuses(home, human, broker, tmp_path, case, message):
+    trust_human(home, human)
+    path = broker((ME, "claude-code", ["rec"]))
+    policy, audience, ttl, issuer = recorder_policy(), home.instance_id(), "10m", human
+    if case == "untrusted":
+        issuer = Home(tmp_path / "rogue")
+        issuer.initialize(principal="human:alice")
+    if case == "other_server":
+        policy = recorder_policy(server="other")
+    if case == "too_long":
+        ttl = "2h"
+    if case == "wrong_audience":
+        audience = "brk_someone-else"
+    if case == "no_audience":
+        audience = None
+    if case == "principal":
+        trust_human(home, human, principal="human:bob")
+    signed, _ = issue_mandate(issuer, policy, ttl=ttl, audience=audience)
+    if case == "unsigned":
+        del signed["signature"]
+    if case == "tampered":
+        signed["rules"].append({"effect": "allow", "tool": "hidden_admin"})
+    reply = remote(path, {"op": "submit", "mandate": signed})
+    assert "ok" not in reply and message in reply["error"]
+    assert not home.mandate_path(signed["mandate_id"]).exists()
+
+
+def test_submit_never_overwrites(home, human, broker, tmp_path):
+    trust_human(home, human)
+    path = broker((ME, "claude-code", ["rec"]))
+    signed, _ = issue_mandate(human, recorder_policy(), audience=home.instance_id())
+    assert remote(path, {"op": "submit", "mandate": signed})["ok"]
+    # A second trusted, scoped issuer signs a different mandate reusing the same id.
+    other_issuer = Home(tmp_path / "bob")
+    other_issuer.initialize(principal="human:bob")
+    trust_issuer(home.root, other_issuer.public_key_path.read_bytes(), {**SCOPE, "principal": "human:bob"})
+    other, _ = issue_mandate(
+        other_issuer, recorder_policy(), audience=home.instance_id(), mandate_id=signed["mandate_id"]
+    )
+    reply = remote(path, {"op": "submit", "mandate": other})
+    assert "already exists" in reply["error"]
+    assert json.loads(home.mandate_path(signed["mandate_id"]).read_text()) == signed
+
+
+def test_revoke_over_socket_is_append_only(home, broker):
+    m = broker_mandate(home)
+    path = broker((ME, "claude-code", ["rec"]))
+    assert "unknown operation" in remote(path, {"op": "unrevoke", "mandate_id": m["mandate_id"]})["error"]
+    assert remote(path, {"op": "revoke", "mandate_id": m["mandate_id"]})["ok"]
+    c = shim(path)
+    c.start()
+    assert c.proc.wait(timeout=10) == 1
+    c.close()
+    assert remote(path, {"op": "revoke", "all": True})["ok"]
+
+
+def test_revoke_refused_for_unauthorized_uid(home, broker):
+    m = broker_mandate(home)
+    path = broker((ME + 1, "claude-code", ["rec"]))  # my uid is neither a client nor a revoker
+    reply = remote(path, {"op": "revoke", "mandate_id": m["mandate_id"]})
+    assert "may not revoke" in reply["error"]
+    (home.root / "broker.toml").write_text(
+        (home.root / "broker.toml").read_text().replace("[[clients]]", f"revokers = [{ME}]\n\n[[clients]]", 1)
+    )
+    assert remote(path, {"op": "revoke", "mandate_id": m["mandate_id"]})["ok"]
+
+
+@pytest.mark.parametrize("request_", [{"op": "info", "x": 1}, {"op": "revoke"}, {"op": "submit", "mandate": "x"}])
+def test_malformed_ops_refused(home, broker, request_):
+    path = broker((ME, "claude-code", ["rec"]))
+    assert "error" in remote(path, request_)

@@ -30,6 +30,7 @@ def issue_mandate(
     not_before: dt.datetime | None = None,
     now: dt.datetime | None = None,
     mandate_id: str | None = None,
+    audience: str | None = None,
 ) -> tuple[dict[str, Any], pathlib.Path]:
     """Validate a policy, sign it as a mandate and store it in the home."""
     now = (now or utcnow()).replace(microsecond=0)
@@ -42,6 +43,7 @@ def issue_mandate(
         issued_at=now,
         not_before=start,
         expires_at=expires,
+        audience=audience,
     )
     signed = IssuerKey.load(home.private_key_path).sign(doc)
     path = home.mandate_path(signed["mandate_id"])

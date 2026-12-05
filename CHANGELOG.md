@@ -16,6 +16,21 @@ All notable changes to this project are documented here. The format follows
   - `packaging/systemd/agenttrustd.service`.
   - `tools/boundary-checks/broker_isolation.sh`: three-user acceptance test, run in CI under
     systemd.
+- **Key custody, issuer scopes, audience, socket revocation (0.3.0 milestone B3):**
+  - `init --no-issuer-key` creates a key-less broker home.
+  - `issuer trust` adds a public key with a scope (principal, agents, servers, max TTL,
+    not-after).
+  - `mandate issue --audience` binds a mandate to one broker instance.
+  - `remote info|submit|revoke` are one-shot operations over the socket. Revocation is
+    append-only and restricted to mapped uids and `revokers`.
+  - Revocation state gets a strictly increasing `sequence`; a rollback seen by a running
+    process is refused.
+
+### Changed
+- Brokers only use mandates that carry their `audience` and are signed by a scoped issuer.
+  Mandates issued for B1 must be re-issued.
+- Mandates may carry an optional signed `audience` field. Older AgentTrust versions reject such
+  mandates (fail closed).
 
 ## [0.2.1] - unreleased (security hardening)
 

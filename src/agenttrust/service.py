@@ -124,8 +124,21 @@ def agent_message(decision: Decision, rule_description: str | None = None) -> st
     )
 
 
-def load_verified_mandate(path: pathlib.Path, trusted_keys_dir: pathlib.Path) -> Mandate:
-    """Read, signature-check and validate a v2 mandate file."""
+def load_verified_mandate(
+    path: pathlib.Path,
+    trusted_keys_dir: pathlib.Path,
+    *,
+    audience: str | None = None,
+    require_scope: bool = False,
+) -> Mandate:
+    """Read, signature-check and validate a v2 mandate file.
+
+    Issuer scopes in the home (issuers.json) are always enforced when present;
+    ``require_scope`` (broker mode) also rejects keys without a scope.
+    ``audience``: if given, the mandate must carry exactly this audience.
+    """
+    from .issuers import check_scope, load_scopes
+
     try:
         raw_bytes = path.read_bytes()
     except OSError as exc:
@@ -134,18 +147,28 @@ def load_verified_mandate(path: pathlib.Path, trusted_keys_dir: pathlib.Path) ->
         raise PolicyError("mandate file is too large")
     raw = strict_loads(raw_bytes)
     mandate = parse_mandate(raw)
-    verify_mandate(raw, load_trusted_keys(trusted_keys_dir))
+    key_id = verify_mandate(raw, load_trusted_keys(trusted_keys_dir))
+    check_scope(mandate, key_id, load_scopes(trusted_keys_dir.parent), required=require_scope)
+    if audience is not None and mandate.audience != audience:
+        raise SignatureError(f"mandate audience {mandate.audience!r} is not this broker ({audience})")
     return mandate
 
 
-def find_current_mandate(home: Home, agent: str, server: str, now: dt.datetime | None = None) -> pathlib.Path:
-    """Newest valid, signed, unrevoked mandate for (agent, server) in the home."""
+def find_current_mandate(
+    home: Home, agent: str, server: str, now: dt.datetime | None = None, *, broker: bool = False
+) -> pathlib.Path:
+    """Newest valid, signed, unrevoked mandate for (agent, server) in the home.
+
+    ``broker``: only mandates bound to this home's instance id and signed by a scoped issuer.
+    """
     now = now or utcnow()
     store = RevocationStore(home.revocations_path)
     best: tuple[dt.datetime, pathlib.Path] | None = None
     for path in home.iter_mandate_files():
         try:
-            m = load_verified_mandate(path, home.trusted_keys_dir)
+            m = load_verified_mandate(
+                path, home.trusted_keys_dir, audience=home.instance_id() if broker else None, require_scope=broker
+            )
         except AgentTrustError:
             continue
         if m.agent != agent or m.server != server or not (m.not_before <= now < m.expires_at):

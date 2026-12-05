@@ -124,6 +124,13 @@ class Home:
     def audit_path(self) -> pathlib.Path:
         return self.root / "audit" / "decisions.jsonl"
 
+    def instance_id(self) -> str:
+        """Random id naming this home as a mandate audience (created by init)."""
+        try:
+            return (self.root / "instance_id").read_text().strip()
+        except OSError as exc:
+            raise ConfigError("instance_id missing; run 'agenttrust init'") from exc
+
     def exists(self) -> bool:
         return self.config_path.is_file()
 
@@ -207,7 +214,9 @@ class Home:
         self.write_config(cfg)
 
     # Initialization ----------------------------------------------------
-    def initialize(self, principal: str | None = None, *, recover_revocations: bool = False) -> list[str]:
+    def initialize(
+        self, principal: str | None = None, *, recover_revocations: bool = False, issuer_key: bool = True
+    ) -> list[str]:
         """Create the home directory, issuer key, trust store and empty state.
 
         Idempotent: existing keys and state are never overwritten.
@@ -231,7 +240,18 @@ class Home:
         if not self.config_path.exists():
             self.write_config({"issuer": {"principal": principal or default_principal()}, "servers": {}})
             actions.append(f"created {self.config_path}")
-        if not self.private_key_path.exists():
+        no_key_marker = self.root / "no_issuer_key"
+        if not issuer_key and not no_key_marker.exists():
+            if self.private_key_path.exists():
+                raise ConfigError(f"{self.private_key_path} exists; remove it before declaring a key-less home")
+            no_key_marker.write_text("This home must not hold an issuer private key (broker mode).\n")
+            actions.append("no issuer key in this home (mandates are issued elsewhere and submitted)")
+        if not (self.root / "instance_id").exists():
+            from .signing import random_mandate_id
+
+            (self.root / "instance_id").write_text(random_mandate_id().replace("mdt_", "brk_") + "\n")
+            actions.append(f"instance id {self.instance_id()}")
+        if not self.private_key_path.exists() and not no_key_marker.exists():
             key = IssuerKey.generate()
             key.save(self.private_key_path, self.public_key_path)
             trusted = self.trusted_keys_dir / f"{key.key_id.replace(':', '_')}.pub"

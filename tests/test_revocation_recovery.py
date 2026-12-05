@@ -198,3 +198,22 @@ def test_concurrent_revocations_from_processes_are_all_kept(home):
     ]
     assert all(p.wait(60) == 0 for p in procs)
     assert len(RevocationStore(home.revocations_path).all()) == 80
+
+
+def test_rollback_to_an_older_state_is_refused(home):
+    store = RevocationStore(home.revocations_path)
+    old = home.revocations_path.read_bytes()
+    store.revoke("m1")
+    assert store.is_revoked("m1")  # this process has now seen the newer sequence
+    home.revocations_path.write_bytes(old)  # e.g. an old backup restored
+    with pytest.raises(RevocationError, match="rolled back"):
+        store.is_revoked("m1")
+
+
+def test_sequence_increases_on_every_publish(home):
+    store = RevocationStore(home.revocations_path)
+    seqs = []
+    for i in range(3):
+        store.revoke(f"m{i}")
+        seqs.append(json.loads(home.revocations_path.read_text())["sequence"])
+    assert seqs == sorted(seqs) and len(set(seqs)) == 3

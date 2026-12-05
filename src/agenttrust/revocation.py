@@ -36,6 +36,8 @@ import datetime as dt
 import json
 import os
 import pathlib
+import threading
+import time
 from typing import Any
 
 from .canonical import strict_loads
@@ -50,15 +52,26 @@ MAX_REVOCATION_FILE = 8 * 1024 * 1024
 def _validate(doc: Any) -> dict[str, Any]:
     if not isinstance(doc, dict) or doc.get("version") not in (1, 2) or not isinstance(doc.get("revoked"), dict):
         raise RevocationError("revocation state has an unexpected format")
-    allowed = {"version", "revoked"} | ({"revoked_issued_before"} if doc["version"] == 2 else set())
+    allowed = {"version", "revoked"} | ({"revoked_issued_before", "sequence"} if doc["version"] == 2 else set())
     if set(doc) - allowed:
         raise RevocationError(f"revocation state has unknown fields {sorted(set(doc) - allowed)}")
+    seq = doc.get("sequence", 0)
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
+        raise RevocationError("revocation state has an invalid sequence")
     if "revoked_issued_before" in doc:
         try:
             parse_time(doc["revoked_issued_before"], "revoked_issued_before")
         except PolicyError as exc:
             raise RevocationError(f"revocation state is corrupt: {exc}") from exc
     return doc
+
+
+# Highest sequence each process has read, per state file. A lower one later means the
+# file was rolled back (e.g. an old copy restored); readers then fail closed.
+# shortcut: per-process memory only; a restarted broker accepts the state it finds, upgrade to a
+# persisted, separately protected high-water mark if restarts can be forced by an attacker.
+_SEEN: dict[str, int] = {}
+_SEEN_LOCK = threading.Lock()
 
 
 class RevocationStore:
@@ -80,7 +93,14 @@ class RevocationStore:
             doc = strict_loads(raw)
         except PolicyError as exc:
             raise RevocationError(f"revocation state is corrupt: {exc}") from exc
-        return _validate(doc)
+        doc = _validate(doc)
+        seq = doc.get("sequence", 0)
+        with _SEEN_LOCK:
+            seen = _SEEN.get(str(self.path), 0)
+            if seq < seen:
+                raise RevocationError(f"revocation state rolled back (sequence {seq} < {seen})")
+            _SEEN[str(self.path)] = seq
+        return doc
 
     def is_revoked(self, mandate_id: str, issued_at: dt.datetime | None = None) -> bool:
         doc = self._read()
@@ -104,7 +124,8 @@ class RevocationStore:
     # ------------------------------------------------------------- writing
     def _publish(self, doc: dict[str, Any]) -> None:
         """Atomically replace the state with a complete, validated document."""
-        doc = _validate({**doc, "version": STATE_VERSION})
+        previous = doc.get("sequence", 0)
+        doc = _validate({**doc, "version": STATE_VERSION, "sequence": max(time.time_ns(), previous + 1)})
         atomic_write(self.path, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
     def create_empty(self) -> bool:
