@@ -72,6 +72,12 @@ All notable changes to this project are documented here. The format follows
     attests build provenance and creates a **draft** release (no PyPI).
   - `docs/SECURITY_REVIEW_BRIEF.md` for an independent reviewer.
 
+- **Dogfooding (internal agent workflow):**
+  - `examples/dogfood/` contains the `github-ops` MCP server (five operations, no merge) and the
+    coding agent's mandate.
+  - `tools/agent-run/run_offline.sh` and the CI job `agent-harness` run the whole workflow offline:
+    broker, tools host, an issuer-signed task mandate, a scripted agent and a fake GitHub.
+
 ### Fixed
 - Path canonicalization was not idempotent: `./~` and `./C:x` normalized to a home or drive path
   that is itself rejected. Found by the new property-based fuzzing; not a bypass (the forwarded

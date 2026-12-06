@@ -24,5 +24,19 @@ What enforces what:
 | What the agent does inside its sandbox | The CI runner and OS users (`agenttrust broker install`) |
 | Spend | The LLM provider's spend cap, outside the agent's reach |
 
-Tested end to end, offline, by `tests/test_dogfood.py` against a fake GitHub API. Status: building
-block of the first internal workflow; the CI job that runs a real agent with it is not in place yet.
+Tested end to end, offline:
+
+- `tests/test_dogfood.py` runs through the proxy against a fake GitHub API.
+- `tools/agent-run/run_offline.sh` (CI job `agent-harness`, under systemd) runs the full workflow:
+  - it installs the broker and tools host on a fresh runner, and the agent gets its own OS user;
+  - a separate issuer signs the task mandate (the founder, in live runs) and submits it to the broker;
+  - a scripted agent makes the calls a real agent would make;
+  - the job checks that only the mandate's three writes reached GitHub (branch, file, draft PR), all
+    with the job token, and that every decision, allowed or denied, is in the verified decision log.
+
+Status:
+
+- **Live runs** (real GitHub, a real coding agent) are not enabled yet. They need branch protection
+  on `main`, an LLM credential with a provider-side spend cap, and a trigger only the founder can
+  use.
+- The script and the mandate stay the same: only the GitHub API URL and the agent change.
