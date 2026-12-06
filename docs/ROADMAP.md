@@ -9,7 +9,7 @@ centralized team governance**. Basic security protections are never held back fo
 - Signed version 2 mandates with argument constraints, expiry, revocation
 - Hash-chained decision log, CLI, demo, Claude Code integration (verified headless)
 
-## 0.2.1 — security hardening (this release)
+## 0.2.1 — security hardening (merged)
 
 - Fail-closed MCP coverage: field allowlists, no multi-round-trip or task continuation, no
   server-initiated requests except `ping`, protocol version validation (AT-03)
@@ -17,7 +17,7 @@ centralized team governance**. Basic security protections are never held back fo
 - Atomic, conservative revocation recovery and `revoke --all` (AT-05)
 - Authorization / forward / outcome log model and minimized agent-facing messages (AT-10)
 
-## 0.3 — isolated local broker (next)
+## 0.3 — isolated local broker (merged, unreleased): B1–B4 and B6 done; B5, B7, B8 open
 
 Design: [BROKER_ARCHITECTURE.md](BROKER_ARCHITECTURE.md). Milestones:
 

@@ -21,7 +21,7 @@ Generic `mcpServers` JSON:
 agenttrust mcp-config --client json --server PROFILE --agent AGENT_ID
 ```
 
-## Supported MCP surface (0.2.1)
+## Supported MCP surface (since 0.2.1)
 
 AgentTrust relays a validated subset of MCP. Anything not listed here is refused. Every relayed
 message is rebuilt from the allowlisted fields below, so unknown fields are never forwarded.

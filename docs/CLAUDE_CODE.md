@@ -96,7 +96,7 @@ claude -p "Using only the agenttrust-demo tools: read README.md, write notes/TOD
 agenttrust log
 ```
 
-## What 0.2.1 deliberately does not relay
+## What AgentTrust deliberately does not relay (since 0.2.1)
 
 Through the AgentTrust server, Claude Code will not receive:
 

@@ -2,7 +2,7 @@
 
 **Signed, time-boxed, revocable permissions for AI agent tool calls, enforced by a local MCP proxy.**
 
-By CloudSec Builders. Status: **alpha (0.2.1, security hardening release)**. Free, local, MIT-licensed. No account, no hosted
+By CloudSec Builders. Status: **alpha (0.3.0, unreleased: install from this repository)**. Free, local, MIT-licensed. No account, no hosted
 service, no telemetry, no AI model in the decision path.
 
 AI coding agents (Claude Code, Codex, ...) call tools through the Model Context Protocol (MCP).
@@ -78,20 +78,61 @@ The same flow was run against Claude Code 2.1.334 (headless `claude -p` with `--
 
 ```bash
 agenttrust init
-agenttrust server add github --env GITHUB_TOKEN=... -- github-mcp-server stdio
-agenttrust policy example --server github > my-policy.json   # then edit the rules
-agenttrust mandate issue my-policy.json --ttl 2h
+agenttrust server add github -- github-mcp-server stdio
+agenttrust server credentials github github-app.json          # short-lived token per session
+agenttrust tools --server github > tools.json
+agenttrust policy draft --tools tools.json --server github > my-policy.json   # then edit it
+agenttrust mandate issue my-policy.json --ttl 2h --pin-tools tools.json
 agenttrust mcp-config --client claude-code --server github --agent claude-code
 ```
 
-Main commands: `init`, `doctor`, `policy example|validate`, `mandate issue|list|inspect|revoke`,
-`check`, `server add|list`, `serve`, `log [verify]`, `mcp-config`, `demo run|setup`.
+- **Short-lived credentials**: instead of a long-lived token, AgentTrust can mint a GitHub App
+  installation token (revoked when the session ends) or an AWS STS session (named after the mandate
+  in CloudTrail) for each session. A mandate can only narrow its scope. See
+  [docs/CREDENTIALS.md](docs/CREDENTIALS.md).
+- **Writing policies**:
+  - `policy draft` starts from the server's tool list;
+  - `serve --observe 30m` (at most 1 hour, never in broker mode) shows which calls your agent really
+    makes;
+  - `policy suggest` turns them into rules to review.
+- **Tool pinning** (`--pin-tools`): a tool whose definition changes after approval is hidden and
+  denied.
+
+Main commands: `init`, `doctor`, `policy example|draft|suggest|validate`,
+`mandate issue|list|inspect|revoke`, `check`, `server add|credentials|list`, `tools`, `serve`,
+`log [verify]`, `mcp-config`, `demo run|setup`, and for isolated mode `broker install|allow|add-server`,
+`issuer trust`, `remote info|tools|submit|revoke`.
 See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
 [policy reference](docs/POLICY_REFERENCE.md).
 
+## Isolated mode (broker): Linux and macOS
+
+In `serve` mode, AgentTrust runs as your user, so an agent that also has a shell can read its state.
+**Broker mode** moves everything trusted behind an OS-user boundary:
+
+| OS user | Role | Holds |
+|---|---|---|
+| `agenttrust` | broker: enforces mandates | policies, mandates, revocations, decision log; **no private key, no server credentials** |
+| `agenttrust-tools` | tools host: runs the MCP servers | the servers' credentials |
+| you | issuer | the key that signs mandates, in your own account |
+| the agent | calls tools | nothing: a `connect` relay with no keys or state |
+
+The agent's identity comes from the kernel (the peer uid of its socket connection), never from the
+agent itself.
+
+```bash
+sudo /opt/agenttrust/venv/bin/agenttrust broker install --agent-user AGENT_USER --servers github
+sudo /opt/agenttrust/venv/bin/agenttrust broker add-server github -- /usr/local/bin/github-mcp-server stdio
+# as the agent's user:
+claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttrust connect --server github
+```
+
+A four- to five-user acceptance script checks this boundary in CI on every change, under systemd
+on Linux and launchd on macOS. See [docs/BROKER_ARCHITECTURE.md](docs/BROKER_ARCHITECTURE.md).
+
 ## What AgentTrust guarantees, and what it does not
 
-> **AgentTrust 0.2.1 does not protect capabilities reachable outside its MCP enforcement boundary.**
+> **AgentTrust does not protect capabilities reachable outside its MCP enforcement boundary.**
 > Shells, other MCP servers, direct network or API access, and any credential the agent can read are
 > outside it.
 
@@ -140,7 +181,8 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
 [Getting started](docs/GETTING_STARTED.md) ·
 [Architecture](docs/ARCHITECTURE.md) ·
 [Threat model](docs/THREAT_MODEL.md) ·
-[Broker architecture (0.3.0 design)](docs/BROKER_ARCHITECTURE.md) ·
+[Broker (isolated mode)](docs/BROKER_ARCHITECTURE.md) ·
+[Short-lived credentials](docs/CREDENTIALS.md) ·
 [Policy reference](docs/POLICY_REFERENCE.md) ·
 [MCP integration](docs/MCP_INTEGRATION.md) ·
 [Claude Code](docs/CLAUDE_CODE.md) ·
@@ -149,6 +191,7 @@ See [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) and the
 [Roadmap](docs/ROADMAP.md) ·
 [Changelog](CHANGELOG.md) ·
 [Security policy](SECURITY.md) ·
+[Security review brief](docs/SECURITY_REVIEW_BRIEF.md) ·
 [Contributing](CONTRIBUTING.md)
 
 ## Version 1 compatibility
