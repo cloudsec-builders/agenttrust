@@ -9,3 +9,6 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Only raise a declared minimum when a new release falls outside it. Floors are kept low on purpose
+    # (e.g. cryptography>=42 still installs prebuilt wheels on Intel macOS, which >=51 would not).
+    versioning-strategy: increase-if-necessary
