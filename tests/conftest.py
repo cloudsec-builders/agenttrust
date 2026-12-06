@@ -228,3 +228,66 @@ def log_records(home):
     from agenttrust.audit import DecisionLog
 
     return list(DecisionLog(home.audit_path).records())
+
+
+@pytest.fixture
+def fake_github(tmp_path):
+    """Local stand-in for the GitHub App token API. Verifies the app JWT, records requests."""
+    import base64
+    import http.server
+    import threading
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_file = tmp_path / "github-app.pem"
+    key_file.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    requests = []
+
+    def b64d(s):
+        return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _record(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            auth = self.headers.get("Authorization", "")
+            requests.append(
+                {"method": self.command, "path": self.path, "auth": auth, "body": json.loads(body) if body else None}
+            )
+            return auth.removeprefix("Bearer ")
+
+        def do_POST(self):
+            jwt = self._record()
+            header, payload, sig = jwt.split(".")
+            key.public_key().verify(b64d(sig), f"{header}.{payload}".encode(), padding.PKCS1v15(), hashes.SHA256())
+            requests[-1]["jwt"] = json.loads(b64d(payload))
+            out = json.dumps({"token": f"ghs_synthetic{len(requests)}", "expires_at": "2030-01-01T00:00:00Z"})
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(out.encode())
+
+        def do_DELETE(self):
+            self._record()
+            self.send_response(204)
+            self.end_headers()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    spec = {
+        "type": "github_app",
+        "app_id": 42,
+        "installation_id": 7,
+        "private_key_file": str(key_file),
+        "repositories": ["demo", "docs"],
+        "permissions": {"contents": "write", "issues": "read"},
+        "api_url": f"http://127.0.0.1:{server.server_port}",
+    }
+    yield spec, requests
+    server.shutdown()

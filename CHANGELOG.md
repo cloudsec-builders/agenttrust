@@ -38,6 +38,14 @@ All notable changes to this project are documented here. The format follows
   - `server add --pin FILE` checks SHA-256 hashes before every launch.
   - `packaging/systemd/agenttrust-tools.service`.
 
+- **Short-lived downstream credentials:**
+  - `agenttrust server credentials NAME SPEC` makes the launcher mint a credential per session:
+    a GitHub App installation token, revoked at session end, or AWS STS `AssumeRole` named after
+    the mandate for CloudTrail.
+  - A signed mandate `credential_scope` can only narrow it.
+  - Minting failure refuses the session.
+  - `boto3` is optional (`agenttrust[aws]`).
+
 ### Fixed
 - `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
   as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.

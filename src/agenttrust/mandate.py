@@ -44,11 +44,13 @@ TOP_LEVEL_KEYS = {
     "rules",
     "audience",
     "tool_digests",
+    "credential_scope",
     "signature",
 }
 # audience (optional): the broker instance a mandate is valid on; brokers require it.
 # tool_digests (optional): {tool: "sha256:<hex>"} of each granted tool's definition at issuance.
-REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature", "audience", "tool_digests"}
+# credential_scope (optional): narrows the short-lived credential minted for the session.
+REQUIRED_KEYS = TOP_LEVEL_KEYS - {"signature", "audience", "tool_digests", "credential_scope"}
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SUBJECT_KEYS = {"agent", "session"}
 RULE_KEYS = {"effect", "tool", "arguments", "additional_arguments", "description"}
@@ -247,6 +249,10 @@ def parse_mandate(raw: Any) -> Mandate:
     if signature is not None and not isinstance(signature, dict):
         raise PolicyError("signature must be an object")
     audience = _require_str(raw, "audience", pattern=_ID, max_len=128) if "audience" in raw else None
+    if "credential_scope" in raw:
+        from .credentials import validate_scope
+
+        validate_scope(raw["credential_scope"])
     tool_digests = raw.get("tool_digests")
     if tool_digests is not None:
         granted = {r.tool for r in rules if r.effect == "allow"}
@@ -293,7 +299,7 @@ def build_mandate(
     """
     if not isinstance(policy, dict):
         raise PolicyError("policy must be a JSON/TOML object")
-    allowed = {"subject", "server", "purpose", "rules"}
+    allowed = {"subject", "server", "purpose", "rules", "credential_scope"}
     unknown = set(policy) - allowed
     if unknown:
         raise PolicyError(f"unknown policy fields {sorted(unknown)}; expected {sorted(allowed)}")
@@ -309,6 +315,8 @@ def build_mandate(
         "expires_at": format_time(expires_at),
         "rules": policy.get("rules"),
     }
+    if "credential_scope" in policy:
+        doc["credential_scope"] = policy["credential_scope"]
     if audience is not None:
         doc["audience"] = audience
     if tool_digests is not None:
