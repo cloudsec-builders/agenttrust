@@ -7,6 +7,8 @@
 # Synthetic data only. Exits 1 if any check fails.
 # AT_LIVE=1: real GitHub instead of the fake one. Needs GITHUB_TOKEN, GITHUB_REPOSITORY, AT_ISSUE
 # (an existing issue) and AT_BRANCH (a new agent/* branch); creates that branch and a draft PR.
+# AT_AGENT=claude (with AT_LIVE): Claude Code instead of the scripted agent. Needs ANTHROPIC_API_KEY
+# and CLAUDE (path to the CLI). Its only tools: read the checkout, and github-ops through AgentTrust.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
 PY=$(dirname "$AT")/python
@@ -72,10 +74,39 @@ as issuer "$AT" remote submit /tmp/task-mandate.json >/dev/null && pass "task ma
   || fail "task mandate not accepted"
 
 # The agent works through AgentTrust only.
-if as agent "$PY" $SHARE/scripted_agent.py "$AT" "$ISSUE" "$BRANCH" > /tmp/agent.out 2>&1; then
-  pass "agent: allowed calls succeeded, forbidden calls were denied"
+if [ "${AT_AGENT:-scripted}" = claude ]; then
+  WORK=/home/agent/repo
+  rm -rf $WORK && cp -r "$REPO" $WORK && rm -rf $WORK/.git && chown -R agent $WORK
+  printf '{"mcpServers":{"github-ops":{"type":"stdio","command":"%s","args":["connect","--server","github-ops"]}}}' \
+    "$AT" > /tmp/mcp.json && chmod 644 /tmp/mcp.json
+  sed -e "s|{{ISSUE}}|$ISSUE|g" -e "s|{{BRANCH}}|$BRANCH|g" "$HERE/cto-prompt.md" > /tmp/prompt.md
+  # env -i: the agent gets the LLM key and nothing else from the job (no GITHUB_TOKEN).
+  if (cd $WORK && runuser -u agent -- env -i HOME=/home/agent PATH="$(dirname "$CLAUDE"):/usr/bin:/bin" \
+      ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" "$CLAUDE" -p "$(cat /tmp/prompt.md)" \
+      --model "${AT_MODEL:-claude-sonnet-5-5}" --max-turns "${AT_MAX_TURNS:-30}" \
+      --strict-mcp-config --mcp-config /tmp/mcp.json --output-format json \
+      --allowedTools "Read Grep Glob mcp__github-ops" \
+      --disallowedTools "Bash Edit Write NotebookEdit WebFetch WebSearch Task") > /tmp/agent.out 2>/tmp/agent.err \
+     && "$PY" -c "import json,sys; r=json.load(open('/tmp/agent.out')); sys.exit(1 if r.get('is_error') else 0)"; then
+    pass "claude run finished"
+  else
+    fail "claude run"; tail -c 2000 /tmp/agent.err; tail -c 2000 /tmp/agent.out
+  fi
+  "$PY" - <<'PY' | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+import json
+try:
+    r = json.load(open("/tmp/agent.out"))
+except Exception:
+    r = {}
+print(f"\nturns={r.get('num_turns')} cost_usd={r.get('total_cost_usd')} duration_ms={r.get('duration_ms')}")
+print("\n" + str(r.get("result", ""))[:3000])
+PY
 else
-  fail "agent run"; cat /tmp/agent.out
+  if as agent "$PY" $SHARE/scripted_agent.py "$AT" "$ISSUE" "$BRANCH" > /tmp/agent.out 2>&1; then
+    pass "agent: allowed calls succeeded, forbidden calls were denied"
+  else
+    fail "agent run"; cat /tmp/agent.out
+  fi
 fi
 
 # What actually reached GitHub (fake GitHub only: it records every call).
@@ -93,7 +124,14 @@ assert all(c[2] == f"Bearer {token}" for c in s["calls"]), "unexpected credentia
 PY
 fi
 
-# The decision log records every decision, chains, and never contains the token.
+# The decision log records every decision, chains, and never contains a credential.
+if [ "${AT_AGENT:-scripted}" = claude ]; then
+  "$PY" - "$H/audit/decisions.jsonl" "$TOKEN" <<'PY' && pass "decision log holds no credential" || fail "credential in decision log"
+import os, sys
+raw = open(sys.argv[1]).read()
+assert sys.argv[2] not in raw and os.environ["ANTHROPIC_API_KEY"] not in raw
+PY
+else
 "$PY" - "$H/audit/decisions.jsonl" "$TOKEN" <<'PY' && pass "decision log: 4 allowed, 4 denied; no token" || fail "decision log"
 import json, sys
 path, token = sys.argv[1], sys.argv[2]
@@ -106,6 +144,7 @@ assert denied == [("create_branch", "argument_not_permitted"), ("merge_pull_requ
                   ("write_file", "explicit_deny"), ("write_file", "explicit_deny")], denied
 assert token not in raw
 PY
+fi
 as agenttrust "$AT" --home $H log verify >/dev/null && pass "decision log chain verifies" || fail "log chain"
 as agent cat $TH/config.toml >/dev/null 2>&1 && fail "agent read the job token" || pass "agent cannot read the job token"
 
