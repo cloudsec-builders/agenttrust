@@ -73,6 +73,7 @@ D future enterprise value.
 
 | Item (source: ROADMAP.md) | Tag | Recommendation |
 |---|---|---|
+| Agent runs that hold no LLM key: a local proxy injects it (from our own CI agent) | A, B | **Next.** Closes the last secret an agent still holds in our CI runs. |
 | B8 `doctor` isolation report | A, B | **Next.** Tells a new user which mode they are really in and what is exposed. |
 | Codex runtime verification | B | **Next.** Cheap; Codex is one of the two first agents. |
 | Policy templates (filesystem, git, GitHub) | B | **Next.** Removes the hardest step of first use. |
