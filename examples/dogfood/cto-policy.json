@@ -1,0 +1,20 @@
+{
+  "subject": {"agent": "cto"},
+  "server": "github-ops",
+  "purpose": "CTO agent: implement one issue on its own agent/ branch and open a draft pull request for human review",
+  "rules": [
+    {"effect": "allow", "tool": "get_issue", "arguments": {"number": {"any": true}}},
+    {"effect": "allow", "tool": "create_branch", "arguments": {"branch": {"path_under": "agent"}},
+     "description": "Agents only create agent/* branches"},
+    {"effect": "allow", "tool": "write_file",
+     "arguments": {"branch": {"path_under": "agent"}, "path": {"path_under": "."},
+                   "content": {"any": true}, "message": {"any": true}}},
+    {"effect": "deny", "tool": "write_file", "arguments": {"path": {"path_under": ".github"}},
+     "description": "CI definitions and CODEOWNERS are never written by agents"},
+    {"effect": "deny", "tool": "write_file", "arguments": {"path": {"path_under": "examples/dogfood"}},
+     "description": "An agent cannot change the policies and tools that govern it"},
+    {"effect": "allow", "tool": "open_draft_pull_request",
+     "arguments": {"branch": {"path_under": "agent"}, "title": {"any": true}, "body": {"any": true}}},
+    {"effect": "allow", "tool": "comment", "arguments": {"number": {"any": true}, "body": {"any": true}}}
+  ]
+}
