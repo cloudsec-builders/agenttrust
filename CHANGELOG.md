@@ -43,6 +43,11 @@ All notable changes to this project are documented here. The format follows
   these commands. The static `packaging/systemd` files are removed; the units are generated with the
   real install path.
 
+- **macOS broker (milestone B6):** `broker install` creates hidden service users with `dscl` and
+  two launchd daemons under `/Library/AgentTrust`. Validated on a GitHub macOS runner by the same
+  acceptance script (27 checks pass; the `/proc` memory check does not apply). launchd has no
+  sandbox comparable to systemd's, so on macOS the boundary is the separate users only.
+
 ### Fixed
 - `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
   as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.
