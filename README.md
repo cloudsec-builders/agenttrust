@@ -65,6 +65,7 @@ AgentTrust is published as a GitHub release, not on PyPI. Download the wheel fro
 first, then install it:
 
 ```bash
+gh release download v0.3.0 --repo cloudsec-builders/agenttrust --pattern '*.whl'
 gh attestation verify agenttrust-0.3.0-py3-none-any.whl --repo cloudsec-builders/agenttrust
 python3 -m venv .venv && source .venv/bin/activate
 pip install ./agenttrust-0.3.0-py3-none-any.whl
