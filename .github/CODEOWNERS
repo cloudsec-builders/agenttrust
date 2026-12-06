@@ -1,0 +1,7 @@
+# Every change to main needs the founder's review (ruleset on main). Spelled out below so the
+# intent survives if the default line is ever narrowed: CI, agent policies, security-critical code.
+*                          @cloudsec-builders
+/.github/                  @cloudsec-builders
+/examples/dogfood/         @cloudsec-builders
+/tools/agent-run/          @cloudsec-builders
+/src/agenttrust/           @cloudsec-builders
