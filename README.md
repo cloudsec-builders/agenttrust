@@ -2,7 +2,7 @@
 
 **Signed, time-boxed, revocable permissions for AI agent tool calls, enforced by a local MCP proxy.**
 
-By CloudSec Builders. Status: **alpha (0.3.0, unreleased: install from this repository)**. Free, local, MIT-licensed. No account, no hosted
+By CloudSec Builders. Status: **alpha (0.3.0, [GitHub release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.0); not on PyPI)**. Free, local, MIT-licensed. No account, no hosted
 service, no telemetry, no AI model in the decision path.
 
 AI coding agents (Claude Code, Codex, ...) call tools through the Model Context Protocol (MCP).
