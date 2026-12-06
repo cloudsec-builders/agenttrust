@@ -2,7 +2,7 @@
 
 ## Status
 
-AgentTrust 0.2.1 is **alpha** software. It addresses part of an independent (Codex) security audit
+AgentTrust 0.3.0 (unreleased) is **alpha** software. It addresses part of an independent (Codex) security audit
 (findings AT-01 to AT-10; status per finding in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)), but
 has not had a full independent security review. Do not make it the only control protecting
 production cloud or source-control privileges.
@@ -35,7 +35,8 @@ For MCP tool calls that pass through `agenttrust serve`:
 
 | Version | Supported |
 |---|---|
-| 0.2.1 | yes |
+| 0.3.x (main) | yes |
+| 0.2.1 | until 0.3.0 is released |
 | 0.2.0 | no (upgrade to 0.2.1: fixes AT-03, AT-04, AT-05, AT-10) |
 | 0.1.x | no (upgrade; the version 1 checker remains available in 0.2) |
 

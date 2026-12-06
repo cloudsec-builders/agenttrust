@@ -27,16 +27,23 @@ agenttrust demo run                 # scripted end-to-end demo
 `tests/servers/recorder_server.py` is a stdlib MCP server that records every message it receives.
 The proxy tests use it to assert what did *not* reach the downstream server.
 
-## Results for this release (0.2.1)
+## Current results (main, 0.3.0 unreleased)
 
-Run locally on macOS 15.7 (x86_64) on 2026-12-03, including the MCP SDK 2.3.0 interop tests. Ruff lint and
-format checks clean; `agenttrust demo run`: 21/21.
+Run locally on macOS 15.7 (x86_64) with Python 3.15 on 2026-12-06: **328 passed, 1 skipped** (the
+skip is a Linux-only root check). Ruff lint and format are clean, and `agenttrust demo run` passes.
+CI on every pull request runs 11 jobs:
 
-| Python | Result |
-|---|---|
-| 3.11.18 | 211 passed |
-| 3.13.18 | 211 passed |
-| 3.15.0 | 211 passed |
+- Linux with Python 3.11 to 3.14;
+- macOS;
+- Windows (experimental);
+- lint;
+- a minimal install without optional dependencies;
+- broker isolation under systemd (Linux) and launchd (macOS);
+- deep property-based fuzzing.
+
+### 0.2.1 (2026-12-03)
+
+211 passed on Python 3.11.18, 3.13.18 and 3.15.0.
 
 Regression evidence: the four new 0.2.1 test files were also run against the unmodified 0.2.0 code.
 38 of their 48 tests failed there, including every continuation and capability test and the

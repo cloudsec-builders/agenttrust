@@ -21,7 +21,7 @@ Generic `mcpServers` JSON:
 agenttrust mcp-config --client json --server PROFILE --agent AGENT_ID
 ```
 
-## Supported MCP surface (0.2.1)
+## Supported MCP surface (since 0.2.1)
 
 AgentTrust relays a validated subset of MCP. Anything not listed here is refused. Every relayed
 message is rebuilt from the allowlisted fields below, so unknown fields are never forwarded.
@@ -75,7 +75,7 @@ and `io.modelcontextprotocol/logLevel`.
 | Downstream exits | pending requests get `-32603`, pending calls are recorded with outcome `unknown`, the proxy exits with status 1 |
 | Client closes stdin, or SIGTERM | downstream stdin closed, process terminated if needed, pending calls recorded as `unknown`; exit 0 |
 
-Not supported in 0.2.1 (by design, fail closed): multi-round-trip tool calls, task-augmented
+Not supported (since 0.2.1, by design, fail closed): multi-round-trip tool calls, task-augmented
 execution, elicitation, sampling, roots, resources, prompts, completions, subscriptions, and
 Streamable HTTP transport.
 

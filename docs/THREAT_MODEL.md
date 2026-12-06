@@ -1,9 +1,9 @@
 # Threat model
 
-Scope: AgentTrust 0.2.1, the local MCP enforcement proxy (`agenttrust serve`), mandate issuance and
+Scope: AgentTrust 0.3.0 (0.2.1 hardening plus broker mode), the local MCP enforcement proxy (`agenttrust serve`), mandate issuance and
 verification, local revocation, and the decision log.
 
-> **AgentTrust 0.2.1 does not protect capabilities reachable outside its MCP enforcement boundary.**
+> **AgentTrust does not protect capabilities reachable outside its MCP enforcement boundary.**
 > It controls MCP tool calls that pass through `agenttrust serve`, and nothing else. A shell, other MCP
 > servers, direct network or API access, and credentials the agent can read are all outside that
 > boundary. Processes running as the same OS user as AgentTrust can also read or rewrite its state

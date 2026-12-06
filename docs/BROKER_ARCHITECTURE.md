@@ -1,6 +1,6 @@
 # AgentTrust 0.3.0 — isolated local broker (design)
 
-Status: **B1–B4 implemented (Linux validated), B5–B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
+Status: **B1–B4 and B6 implemented and validated on Linux and macOS; B5, B7, B8 design.** 0.2.1 ships the hardened proxy; this document is the plan for
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
