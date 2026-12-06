@@ -1,6 +1,6 @@
 """Stand-in for the CTO agent in offline runs: the MCP calls a real agent would make, no LLM.
 
-Usage (as the agent's OS user): python scripted_agent.py /path/to/agenttrust ISSUE
+Usage (as the agent's OS user): python scripted_agent.py /path/to/agenttrust ISSUE [BRANCH]
 Talks only through `agenttrust connect`; exits 1 if any call's outcome differs from what the
 dogfood mandate should decide.
 """
@@ -11,7 +11,7 @@ import sys
 from agenttrust.mcp.client import StdioMcpClient, is_denied, result_text
 
 at, issue = sys.argv[1], int(sys.argv[2])
-branch = f"agent/issue-{issue}"
+branch = sys.argv[3] if len(sys.argv) > 3 else f"agent/issue-{issue}"
 plan = [
     # (tool, arguments, should_be_allowed)
     ("get_issue", {"number": issue}, True),

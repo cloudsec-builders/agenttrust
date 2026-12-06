@@ -1,0 +1,41 @@
+name: Agent run (live, scripted)
+# Founder-triggered run of the internal agent workflow against this repository, with the scripted
+# agent (no LLM). Creates agent/issue-N-run-ID and a draft PR; forbidden calls must be denied.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Existing issue number the run works on
+        required: true
+        type: number
+permissions:
+  contents: write       # agent/* branch and file only; mandate enforces the scope
+  pull-requests: write  # draft PR; the token has no `workflows` permission
+  issues: read
+concurrency:
+  group: agent-run
+  cancel-in-progress: false
+
+jobs:
+  agent-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install system-wide
+        run: |
+          sudo "$(command -v python)" -m venv /opt/agenttrust/venv
+          sudo /opt/agenttrust/venv/bin/pip install -q .
+      - name: Live agent run (systemd)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AT_ISSUE: ${{ inputs.issue }}
+          AT_BRANCH: agent/issue-${{ inputs.issue }}-run-${{ github.run_id }}
+        run: >
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,GITHUB_TOKEN,GITHUB_REPOSITORY,AT_ISSUE,AT_BRANCH
+          AT_LIVE=1 AT_MODE=systemd sh tools/agent-run/run_offline.sh

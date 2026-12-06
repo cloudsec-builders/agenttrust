@@ -5,6 +5,8 @@
 #   the task mandate (in live runs: the founder), the agent working only through `agenttrust connect`.
 # Needs root and Linux; package installed at $AT. AT_MODE=plain (container) or systemd (CI runner).
 # Synthetic data only. Exits 1 if any check fails.
+# AT_LIVE=1: real GitHub instead of the fake one. Needs GITHUB_TOKEN, GITHUB_REPOSITORY, AT_ISSUE
+# (an existing issue) and AT_BRANCH (a new agent/* branch); creates that branch and a draft PR.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
 PY=$(dirname "$AT")/python
@@ -16,8 +18,13 @@ TH=/var/lib/agenttrust-tools/home
 SOCK=/run/agenttrust/agent.sock
 TSOCK=/run/agenttrust-tools/tools.sock
 SHARE=/opt/agenttrust/dogfood  # root-owned copies the service users can read
-TOKEN=ghs_offline_synthetic_job_token
-ISSUE=7
+LIVE=${AT_LIVE:-}
+if [ -n "$LIVE" ]; then
+  TOKEN=$GITHUB_TOKEN; REPO_NAME=$GITHUB_REPOSITORY; API=https://api.github.com; ISSUE=$AT_ISSUE; BRANCH=$AT_BRANCH
+else
+  TOKEN=ghs_offline_synthetic_job_token; REPO_NAME=acme/agenttrust; API=http://127.0.0.1:8765; ISSUE=7
+  BRANCH=agent/issue-$ISSUE
+fi
 fails=0
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
@@ -32,16 +39,18 @@ cp "$REPO/examples/dogfood/github_ops_server.py" "$REPO/examples/dogfood/cto-pol
 chmod -R a+rX $SHARE
 
 # Stand-in for api.github.com.
-"$PY" $SHARE/fake_github.py 8765 /tmp/github-state.json &
-wait_for /tmp/github-state.json || { echo "fake GitHub did not start"; exit 1; }
+if [ -z "$LIVE" ]; then
+  "$PY" $SHARE/fake_github.py 8765 /tmp/github-state.json &
+  wait_for /tmp/github-state.json || { echo "fake GitHub did not start"; exit 1; }
+fi
 
 # Broker, tools host, and github-ops (pinned) holding the job token on the tools side only.
 NOSTART=""; [ "$MODE" = systemd ] || NOSTART="--no-start"
 "$AT" broker install --agent-user agent --agent cto --servers github-ops $NOSTART >/dev/null \
   || { echo "broker install failed"; exit 1; }
 "$AT" broker allow --user issuer --revoker >/dev/null
-"$AT" broker add-server github-ops --env GITHUB_TOKEN=$TOKEN --env GITHUB_REPOSITORY=acme/agenttrust \
-  --env GITHUB_API_URL=http://127.0.0.1:8765 --pin $SHARE/github_ops_server.py \
+"$AT" broker add-server github-ops --env GITHUB_TOKEN="$TOKEN" --env GITHUB_REPOSITORY="$REPO_NAME" \
+  --env GITHUB_API_URL=$API --pin $SHARE/github_ops_server.py \
   -- "$PY" $SHARE/github_ops_server.py >/dev/null || { echo "add-server failed"; exit 1; }
 if [ "$MODE" != systemd ]; then
   mkdir -p /run/agenttrust /run/agenttrust-tools && chmod 755 /run/agenttrust /run/agenttrust-tools
@@ -63,14 +72,14 @@ as issuer "$AT" remote submit /tmp/task-mandate.json >/dev/null && pass "task ma
   || fail "task mandate not accepted"
 
 # The agent works through AgentTrust only.
-if as agent "$PY" $SHARE/scripted_agent.py "$AT" $ISSUE > /tmp/agent.out 2>&1; then
+if as agent "$PY" $SHARE/scripted_agent.py "$AT" "$ISSUE" "$BRANCH" > /tmp/agent.out 2>&1; then
   pass "agent: allowed calls succeeded, forbidden calls were denied"
 else
   fail "agent run"; cat /tmp/agent.out
 fi
 
-# What actually reached GitHub.
-"$PY" - "$ISSUE" "$TOKEN" <<'PY' && pass "only the 3 allowed writes reached GitHub, all with the job token" || fail "GitHub saw something else"
+# What actually reached GitHub (fake GitHub only: it records every call).
+if [ -z "$LIVE" ]; then "$PY" - "$ISSUE" "$TOKEN" <<'PY' && pass "only the 3 allowed writes reached GitHub, all with the job token" || fail "GitHub saw something else"
 import json, sys
 issue, token = sys.argv[1], sys.argv[2]
 s = json.load(open("/tmp/github-state.json"))
@@ -82,6 +91,7 @@ assert [(p["head"], p["base"], p["draft"]) for p in s["pulls"]] == [(branch, "ma
 assert len(writes) == 3, writes
 assert all(c[2] == f"Bearer {token}" for c in s["calls"]), "unexpected credential"
 PY
+fi
 
 # The decision log records every decision, chains, and never contains the token.
 "$PY" - "$H/audit/decisions.jsonl" "$TOKEN" <<'PY' && pass "decision log: 4 allowed, 4 denied; no token" || fail "decision log"
@@ -102,7 +112,7 @@ as agent cat $TH/config.toml >/dev/null 2>&1 && fail "agent read the job token" 
 echo "--- decision log"
 as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY|FWD|OUT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo '### Offline agent run'; echo '```'; as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  { echo "### Agent run (${LIVE:+live, }$BRANCH)"; echo '```'; as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 fi
 [ "$MODE" = systemd ] && systemctl stop agenttrustd agenttrust-tools
 echo "$fails failure(s)"
