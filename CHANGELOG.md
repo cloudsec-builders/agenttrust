@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
-## [0.3.0] - unreleased
+## [0.3.0] - 2026-12-06
 
 ### Added
 - **Broker mode (0.3.0 milestone B1, Linux):**
@@ -91,7 +91,7 @@ All notable changes to this project are documented here. The format follows
 - Mandates may carry an optional signed `audience` field. Older AgentTrust versions reject such
   mandates (fail closed).
 
-## [0.2.1] - unreleased (security hardening)
+## [0.2.1] - security hardening (not released separately; shipped in 0.3.0)
 
 Addresses findings AT-03, AT-04, AT-05 and AT-10 of the Codex security audit, partially AT-08,
 and documents the rest (see docs/THREAT_MODEL.md and docs/BROKER_ARCHITECTURE.md).
