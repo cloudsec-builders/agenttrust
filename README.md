@@ -58,6 +58,21 @@ agent would. It checks 21 behaviors, including:
 > **Intel Mac note:** recent `cryptography` releases ship no x86_64 macOS wheel and try to compile
 > Rust. Use `pip install --only-binary cryptography .` to pick the newest prebuilt wheel.
 
+### Alternative: install the v0.3.0 release wheel
+
+AgentTrust is published as a GitHub release, not on PyPI. Download the wheel from the
+[v0.3.0 release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.0), verify it
+first, then install it:
+
+```bash
+gh attestation verify agenttrust-0.3.0-py3-none-any.whl --repo cloudsec-builders/agenttrust
+python3 -m venv .venv && source .venv/bin/activate
+pip install ./agenttrust-0.3.0-py3-none-any.whl
+```
+
+Only install the wheel if the verification succeeds. Keep the clone instructions above if you want
+to run the demo, which runs from the repository.
+
 ## Use it with Claude Code
 
 ```bash
