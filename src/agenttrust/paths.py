@@ -41,6 +41,10 @@ def canonical_path(value: object) -> str:
     parts = [p for p in value.split("/") if p not in ("", ".")]
     if any(p == ".." for p in parts):
         raise PolicyError("'..' path segments are not accepted")
+    # Re-check after normalization: "./~" or "./C:x" would otherwise canonicalize to a home or drive path
+    # that is itself rejected (found by tests/test_properties.py).
+    if parts and (parts[0].startswith("~") or _DRIVE.match(parts[0])):
+        raise PolicyError("absolute, home-relative and drive paths are not accepted")
     if any(len(p) > 255 for p in parts):
         raise PolicyError("path segment longer than 255 characters")
     return "/".join(parts) if parts else "."

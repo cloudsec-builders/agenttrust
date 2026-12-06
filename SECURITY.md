@@ -39,6 +39,11 @@ For MCP tool calls that pass through `agenttrust serve`:
 | 0.2.0 | no (upgrade to 0.2.1: fixes AT-03, AT-04, AT-05, AT-10) |
 | 0.1.x | no (upgrade; the version 1 checker remains available in 0.2) |
 
+## Independent review
+
+No independent human review has been done yet. `docs/SECURITY_REVIEW_BRIEF.md` describes scope,
+claims to break and how to run everything, for whoever performs one.
+
 ## Reporting a vulnerability
 
 Use GitHub's private vulnerability reporting

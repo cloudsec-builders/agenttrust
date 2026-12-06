@@ -13,8 +13,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
       - run: pip install ruff
@@ -38,8 +38,8 @@ jobs:
             python-version: '3.13'
             experimental: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: true
@@ -61,8 +61,8 @@ jobs:
     # The core must work without the optional MCP SDK.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - run: python -m pip install . pytest
@@ -73,8 +73,8 @@ jobs:
     # B1 acceptance: broker, agent and intruder as three Linux users, broker under systemd.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - name: Install system-wide
@@ -88,7 +88,7 @@ jobs:
     # Same five-user acceptance script on macOS: dscl service users and launchd daemons from `broker install`.
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install system-wide (Homebrew Python, readable by the service users)
         run: |
           PY="$(brew --prefix)/bin/python3"; "$PY" --version
@@ -96,3 +96,14 @@ jobs:
           sudo /opt/agenttrust/venv/bin/pip install -q .
       - name: Five-user isolation checks (launchd)
         run: sudo sh tools/boundary-checks/broker_isolation.sh
+
+  fuzz:
+    # Property-based fuzzing of parsing, path normalization, policy evaluation and sanitization.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -e ".[dev]"
+      - run: HYPOTHESIS_PROFILE=deep python -m pytest -q tests/test_properties.py

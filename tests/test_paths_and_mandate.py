@@ -147,3 +147,10 @@ def test_policy_cannot_set_issuer_or_validity():
 def test_strict_json_rejects_ambiguity(text):
     with pytest.raises(PolicyError):
         strict_loads(text)
+
+
+@pytest.mark.parametrize("raw", ["./~", ".//~user/x", "./C:x", "./c:/x"])
+def test_normalization_cannot_produce_home_or_drive_paths(raw):
+    # Regression (property-based fuzzing): these used to canonicalize to a form that is itself rejected.
+    with pytest.raises(PolicyError):
+        canonical_path(raw)
