@@ -9,6 +9,8 @@
 # (an existing issue) and AT_BRANCH (a new agent/* branch); creates that branch and a draft PR.
 # AT_AGENT=claude (with AT_LIVE): Claude Code instead of the scripted agent. Needs ANTHROPIC_API_KEY
 # (held by a local proxy running as the tools user; the agent never gets it) and CLAUDE (the CLI). Its only tools: read the checkout, and github-ops through AgentTrust.
+# AT_ROLE=ciso (with AT_AGENT=claude): review pull request AT_PR instead (mandate ciso-policy.json:
+# read that PR and comment on it, nothing else); AT_ISSUE and AT_BRANCH are not used.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
 PY=$(dirname "$AT")/python
@@ -21,8 +23,16 @@ SOCK=/run/agenttrust/agent.sock
 TSOCK=/run/agenttrust-tools/tools.sock
 SHARE=/opt/agenttrust/dogfood  # root-owned copies the service users can read
 LIVE=${AT_LIVE:-}
+ROLE=${AT_ROLE:-cto}
+PR=${AT_PR:-}
+case $ROLE in
+  cto) ;;
+  ciso) case $PR in ''|*[!0-9]*) echo "AT_ROLE=ciso needs AT_PR (a pull request number)"; exit 1;; esac
+        [ "${AT_AGENT:-}" = claude ] || { echo "AT_ROLE=ciso needs AT_AGENT=claude"; exit 1; } ;;
+  *) echo "unknown AT_ROLE: $ROLE"; exit 1;;
+esac
 if [ -n "$LIVE" ]; then
-  TOKEN=$GITHUB_TOKEN; REPO_NAME=$GITHUB_REPOSITORY; API=https://api.github.com; ISSUE=$AT_ISSUE; BRANCH=$AT_BRANCH
+  TOKEN=$GITHUB_TOKEN; REPO_NAME=$GITHUB_REPOSITORY; API=https://api.github.com; ISSUE=${AT_ISSUE:-}; BRANCH=${AT_BRANCH:-}
 else
   TOKEN=ghs_offline_synthetic_job_token; REPO_NAME=acme/agenttrust; API=http://127.0.0.1:8765; ISSUE=7
   BRANCH=agent/issue-$ISSUE
@@ -37,7 +47,7 @@ wait_for() { for _ in $(seq 50); do [ -e "$1" ] && return 0; sleep 0.2; done; re
 
 for u in agent issuer; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
 mkdir -p $SHARE
-cp "$REPO/examples/dogfood/github_ops_server.py" "$REPO/examples/dogfood/cto-policy.json" \
+cp "$REPO/examples/dogfood/github_ops_server.py" "$REPO/examples/dogfood/$ROLE-policy.json" \
    "$HERE/scripted_agent.py" "$REPO/tests/servers/fake_github.py" $SHARE/
 chmod -R a+rX $SHARE
 
@@ -49,7 +59,7 @@ fi
 
 # Broker, tools host, and github-ops (pinned) holding the job token on the tools side only.
 NOSTART=""; [ "$MODE" = systemd ] || NOSTART="--no-start"
-"$AT" broker install --agent-user agent --agent cto --servers github-ops $NOSTART >/dev/null \
+"$AT" broker install --agent-user agent --agent "$ROLE" --servers github-ops $NOSTART >/dev/null \
   || { echo "broker install failed"; exit 1; }
 "$AT" broker allow --user issuer --revoker >/dev/null
 "$AT" broker add-server github-ops --env GITHUB_TOKEN="$TOKEN" --env GITHUB_REPOSITORY="$REPO_NAME" \
@@ -67,9 +77,11 @@ wait_for $TSOCK && wait_for $SOCK || { echo "services did not start"; exit 1; }
 as issuer "$AT" init --principal human:issuer >/dev/null
 install -o agenttrust -m 644 ~issuer/.agenttrust/keys/issuer_ed25519.pub /tmp/issuer.pub
 as agenttrust "$AT" --home $H issuer trust /tmp/issuer.pub --principal human:issuer \
-  --agents cto --servers github-ops --max-ttl 2h >/dev/null
+  --agents "$ROLE" --servers github-ops --max-ttl 2h >/dev/null
 AUD=$(as issuer "$AT" remote info | json_field instance_id)
-as issuer "$AT" mandate issue $SHARE/cto-policy.json --ttl 1h --audience "$AUD" --json > /tmp/task-mandate.json
+# The CISO mandate names the one PR under review (PR is digits only, checked above).
+[ "$ROLE" = ciso ] && sed -i "s/\"PR_NUMBER\"/$PR/g" $SHARE/ciso-policy.json
+as issuer "$AT" mandate issue $SHARE/$ROLE-policy.json --ttl 1h --audience "$AUD" --json > /tmp/task-mandate.json
 chmod 644 /tmp/task-mandate.json
 as issuer "$AT" remote submit /tmp/task-mandate.json >/dev/null && pass "task mandate signed by the issuer and accepted" \
   || fail "task mandate not accepted"
@@ -81,7 +93,7 @@ if [ "${AT_AGENT:-scripted}" = claude ]; then
   rm -rf $WORK && cp -r "$REPO" $WORK && rm -rf $WORK/.git && chown -R agent $WORK
   printf '{"mcpServers":{"github-ops":{"type":"stdio","command":"%s","args":["connect","--server","github-ops"]}}}' \
     "$AT" > /tmp/mcp.json && chmod 644 /tmp/mcp.json
-  sed -e "s|{{ISSUE}}|$ISSUE|g" -e "s|{{BRANCH}}|$BRANCH|g" "$HERE/cto-prompt.md" > /tmp/prompt.md
+  sed -e "s|{{ISSUE}}|$ISSUE|g" -e "s|{{BRANCH}}|$BRANCH|g" -e "s|{{PR}}|$PR|g" "$HERE/$ROLE-prompt.md" > /tmp/prompt.md
   # The LLM key stays with the tools user: the agent reaches the model through a local proxy that
   # adds it. Key via a 0400 file, never argv (any user can read other processes' arguments).
   cp "$HERE/llm_key_proxy.py" $SHARE/ && chmod 644 $SHARE/llm_key_proxy.py
@@ -128,7 +140,8 @@ for f in hits:
 sys.exit(1 if hits else 0)" && pass "LLM key not visible to the agent in /proc" || fail "LLM key visible to the agent in /proc"
   # Backstop: should the key still reach GitHub somehow, remove
   # what carries it, fail the run, and say the key must be rotated.
-  RUN_START=$RUN_START "$PY" "$HERE/key_leak_check.py" "$BRANCH" && pass "LLM key not found on GitHub" \
+  # The CISO has no branch: only the comments are scanned.
+  RUN_START=$RUN_START "$PY" "$HERE/key_leak_check.py" ${BRANCH:+"$BRANCH"} && pass "LLM key not found on GitHub" \
     || fail "LLM key found on GitHub: removed, ROTATE THE KEY"
 else
   if as agent "$PY" $SHARE/scripted_agent.py "$AT" "$ISSUE" "$BRANCH" > /tmp/agent.out 2>&1; then
@@ -180,7 +193,7 @@ as agent cat $TH/config.toml >/dev/null 2>&1 && fail "agent read the job token" 
 echo "--- decision log"
 as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY|FWD|OUT"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo "### Agent run (${LIVE:+live, }$BRANCH)"; echo '```'; as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+  { echo "### Agent run (${LIVE:+live, }$ROLE, ${BRANCH:-PR #$PR})"; echo '```'; as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 fi
 [ "$MODE" = systemd ] && systemctl stop agenttrustd agenttrust-tools
 echo "$fails failure(s)"

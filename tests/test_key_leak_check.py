@@ -16,7 +16,7 @@ KEY = "sk-ant-synthetic-CANARY"
 SCRIPT = ROOT / "tools" / "agent-run" / "key_leak_check.py"
 
 
-def run_check(leak: str, error: bool = False) -> tuple[int, list[tuple[str, str]]]:
+def run_check(leak: str, error: bool = False, branch: str | None = "agent/x") -> tuple[int, list[tuple[str, str]]]:
     writes: list[tuple[str, str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -62,7 +62,9 @@ def run_check(leak: str, error: bool = False) -> tuple[int, list[tuple[str, str]
         "RUN_START": "2026-01-01T00:00:00Z",
     }
     try:
-        proc = subprocess.run([sys.executable, str(SCRIPT), "agent/x"], env=env, capture_output=True, timeout=30)
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), *([branch] if branch else [])], env=env, capture_output=True, timeout=30
+        )
     finally:
         server.shutdown()
     assert KEY not in (proc.stdout + proc.stderr).decode()
@@ -90,3 +92,12 @@ def test_leak_is_removed_and_fails(leak, expected):
 
 def test_api_error_fails_closed():
     assert run_check("none", error=True)[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("leak", "expected"),
+    [("none", (0, [])), ("comment", (1, [("DELETE", "/repos/acme/agenttrust/issues/comments/5")]))],
+)
+def test_without_branch_only_comments_are_scanned(leak, expected):
+    # The CISO agent writes no branch: its comments are all it can leak through.
+    assert run_check(leak, branch=None) == expected
