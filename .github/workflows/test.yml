@@ -83,3 +83,16 @@ jobs:
           sudo /opt/agenttrust/venv/bin/pip install -q .
       - name: Three-user isolation checks (systemd)
         run: sudo AT_MODE=systemd sh tools/boundary-checks/broker_isolation.sh
+
+  broker-isolation-macos:
+    # Same five-user acceptance script on macOS: dscl service users and launchd daemons from `broker install`.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system-wide (Homebrew Python, readable by the service users)
+        run: |
+          PY="$(brew --prefix)/bin/python3"; "$PY" --version
+          sudo mkdir -p /opt/agenttrust && sudo "$PY" -m venv /opt/agenttrust/venv
+          sudo /opt/agenttrust/venv/bin/pip install -q .
+      - name: Five-user isolation checks (launchd)
+        run: sudo sh tools/boundary-checks/broker_isolation.sh

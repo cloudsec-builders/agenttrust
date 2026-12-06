@@ -22,13 +22,19 @@ import sys
 import tomllib
 from typing import Any
 
+from .config import BROKER_SOCKET, MACOS, TOOLS_SOCKET
 from .errors import ConfigError
 
 BROKER_USER, TOOLS_USER = "agenttrust", "agenttrust-tools"
-BROKER_ROOT, TOOLS_ROOT = pathlib.Path("/var/lib/agenttrust"), pathlib.Path("/var/lib/agenttrust-tools")
+BASE = pathlib.Path("/Library/AgentTrust")  # macOS layout; LOG_DIR/DAEMON_DIR are only used there
+LOG_DIR, DAEMON_DIR = BASE / "log", pathlib.Path("/Library/LaunchDaemons")
+if MACOS:
+    BROKER_ROOT, TOOLS_ROOT = BASE / "broker", BASE / "tools"
+else:
+    BROKER_ROOT, TOOLS_ROOT = pathlib.Path("/var/lib/agenttrust"), pathlib.Path("/var/lib/agenttrust-tools")
 BROKER_HOME, TOOLS_HOME = BROKER_ROOT / "home", TOOLS_ROOT / "home"
-BROKER_SOCKET, TOOLS_SOCKET = "/run/agenttrust/agent.sock", "/run/agenttrust-tools/tools.sock"
 UNIT_DIR = pathlib.Path("/etc/systemd/system")
+LABELS = {"tools": "dev.agenttrust.tools", "broker": "dev.agenttrust.broker"}
 
 _HARDENING = """UMask=0077
 NoNewPrivileges=yes
@@ -87,14 +93,68 @@ def _run(*cmd: str, quiet: bool = False) -> None:
 
 
 def _as(user: str, *cmd: str, quiet: bool = False) -> None:
-    _run("runuser", "-u", user, "--", *cmd, quiet=quiet)
+    if MACOS:
+        _run("sudo", "-u", user, "-H", "--", *cmd, quiet=quiet)
+    else:
+        _run("runuser", "-u", user, "--", *cmd, quiet=quiet)
+
+
+def _create_user(name: str) -> None:
+    if not MACOS:
+        _run("useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", name)
+        return
+    used: set[int] = set()
+    for kind, attr in (("/Users", "UniqueID"), ("/Groups", "PrimaryGroupID")):
+        out = subprocess.run(["dscl", ".", "-list", kind, attr], capture_output=True, text=True, check=True).stdout
+        used |= {int(f[-1]) for f in (line.split() for line in out.splitlines()) if f and f[-1].isdigit()}
+    num = str(next(i for i in range(400, 500) if i not in used))  # hidden service-account range
+    for path, attrs in (
+        (f"/Groups/{name}", [("PrimaryGroupID", num)]),
+        (
+            f"/Users/{name}",
+            [
+                ("UniqueID", num),
+                ("PrimaryGroupID", num),
+                ("UserShell", "/usr/bin/false"),
+                ("NFSHomeDirectory", "/var/empty"),
+                ("IsHidden", "1"),
+            ],
+        ),
+    ):
+        _run("dscl", ".", "-create", path)
+        for key, value in attrs:
+            _run("dscl", ".", "-create", path, key, value)
+    _run("dscacheutil", "-flushcache")
+
+
+def launchd_jobs(exe: str) -> dict[str, dict[str, Any]]:
+    def job(key: str, user: str, args: list[str]) -> dict[str, Any]:
+        return {
+            "Label": LABELS[key],
+            "UserName": user,
+            "GroupName": user,
+            "ProgramArguments": [exe, *args],
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "Umask": 0o077,
+            "StandardErrorPath": str(LOG_DIR / f"{key}.log"),
+        }
+
+    return {
+        "tools": job(
+            "tools",
+            TOOLS_USER,
+            ["--home", str(TOOLS_HOME), "host", "--socket", TOOLS_SOCKET, "--allow-user", BROKER_USER],
+        ),
+        "broker": job("broker", BROKER_USER, ["--home", str(BROKER_HOME), "broker", "--socket", BROKER_SOCKET]),
+    }
 
 
 def _exe() -> str:
     exe = shutil.which("agenttrust") or sys.argv[0]
     path = pathlib.Path(exe).absolute()
     # Check the path as given and resolved: a symlink from /opt into /home is just as unreachable.
-    if any(str(q).startswith(p) for q in (path, path.resolve()) for p in ("/home/", "/root/")):
+    if any(str(q).startswith(p) for q in (path, path.resolve()) for p in ("/home/", "/root/", "/Users/")):
         raise ConfigError(
             f"{path} is under a home directory, which the services cannot reach (ProtectHome); "
             "install AgentTrust in /opt/agenttrust/venv"
@@ -103,8 +163,8 @@ def _exe() -> str:
 
 
 def _require_root() -> None:
-    if sys.platform != "linux":
-        raise ConfigError("broker install supports Linux only for now")
+    if sys.platform not in ("linux", "darwin"):
+        raise ConfigError("broker install supports Linux and macOS")
     if os.geteuid() != 0:
         raise ConfigError("run as root (sudo)")
 
@@ -119,7 +179,7 @@ def install(
         try:
             pwd.getpwnam(user)
         except KeyError:
-            _run("useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", user)
+            _create_user(user)
             done.append(f"created user {user}")
     for root, user, home in ((BROKER_ROOT, BROKER_USER, BROKER_HOME), (TOOLS_ROOT, TOOLS_USER, TOOLS_HOME)):
         root.mkdir(parents=True, exist_ok=True)
@@ -131,6 +191,8 @@ def install(
         allow(agent_user, agent, servers)
         done.append(f"mapped OS user {agent_user} to agent {agent!r}")
     _write_broker_toml(_broker_toml())  # the broker refuses to start without one
+    if MACOS:
+        return done + _install_launchd(exe, start)
     for name, text in units(exe, tools_writable).items():
         (UNIT_DIR / name).write_text(text)
     done.append("systemd units agenttrust-tools.service, agenttrustd.service")
@@ -138,6 +200,32 @@ def install(
         _run("systemctl", "daemon-reload")
         _run("systemctl", "enable", "--now", "agenttrust-tools.service", "agenttrustd.service")
         done.append("services enabled and started")
+    return done
+
+
+def _install_launchd(exe: str, start: bool) -> list[str]:
+    """launchd has no systemd-style sandbox: on macOS the boundary is the separate users only."""
+    import plistlib
+
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    for key, user, sock in (("tools", TOOLS_USER, TOOLS_SOCKET), ("broker", BROKER_USER, BROKER_SOCKET)):
+        run_dir = pathlib.Path(sock).parent
+        run_dir.mkdir(parents=True, exist_ok=True)
+        shutil.chown(run_dir, user, user)
+        run_dir.chmod(0o755)
+        log = LOG_DIR / f"{key}.log"
+        log.touch()
+        shutil.chown(log, user, user)
+        log.chmod(0o600)
+    done = []
+    for key, job in launchd_jobs(exe).items():
+        plist = DAEMON_DIR / f"{LABELS[key]}.plist"
+        plist.write_bytes(plistlib.dumps(job))
+        plist.chmod(0o644)
+        if start:
+            subprocess.run(["launchctl", "bootout", f"system/{LABELS[key]}"], capture_output=True)
+            _run("launchctl", "bootstrap", "system", str(plist))
+    done.append(f"launchd daemons {', '.join(LABELS.values())}" + (" started" if start else ""))
     return done
 
 
