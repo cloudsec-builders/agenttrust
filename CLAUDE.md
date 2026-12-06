@@ -48,6 +48,11 @@ agenttrust demo run                      # end-to-end check, ~4 s
    signed by a scoped issuer.
 10. Never use real credentials or real cloud resources in tests or examples.
 
+## Security review (automatic, never wait to be asked)
+
+Before any commit or PR that touches `src/agenttrust/`, `docs/THREAT_MODEL.md` or `.github/workflows/`, run the
+`agenttrust-security-review` skill on the diff and fix blocking findings first. Docs-only or test-only changes skip it.
+
 ## Conventions
 
 - Python 3.11+, stdlib first. Line length 120, ruff rules in `pyproject.toml`.
