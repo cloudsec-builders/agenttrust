@@ -1,5 +1,5 @@
 #!/bin/sh
-# Broker acceptance test (milestones B1, B2, B3) with five Linux users:
+# Broker acceptance test (milestones B1-B4, set up with `agenttrust broker install`), five Linux users:
 #   agenttrust        broker; policy, mandates, revocations, log; NO issuer key, NO server credentials
 #   agenttrust-tools  tools host; runs the downstream servers and holds their credentials
 #   alice             human issuer; her key lives in her own account
@@ -7,7 +7,7 @@
 #   intruder          an unmapped local user
 # Needs root, Linux, and the package installed at $AT (default /opt/agenttrust/venv/bin/agenttrust).
 #   AT_MODE=plain   (default) start both services with runuser, e.g. in a container
-#   AT_MODE=systemd start them with packaging/systemd/*.service (CI runner)
+#   AT_MODE=systemd the services installed and started by `broker install` (CI runner)
 # Synthetic data only. Exits 1 if any check fails.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
@@ -30,31 +30,24 @@ json_field() { "$PY" -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
 host_log() { if [ "$MODE" = systemd ]; then journalctl -u agenttrust-tools --no-pager; else cat /tmp/host.log; fi; }
 wait_sock() { for _ in $(seq 50); do [ -S "$1" ] && return 0; sleep 0.2; done; return 1; }
 
-for u in agenttrust agenttrust-tools alice agent1 intruder; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
+for u in alice agent1 intruder; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
 umask 022
 
-# --- tools side: workspace, server profile with credential and executable pin ------------
-mkdir -p $WS/src $WS/notes $TROOT
+# --- one-command install (users, key-less homes, units, mapping), then the demo server -----
+mkdir -p $WS  # must exist before the tools service starts (ReadWritePaths)
+NOSTART=""; [ "$MODE" = systemd ] || NOSTART="--no-start"
+"$AT" broker install --agent-user agent1 --agent claude-code --servers demo-fs --tools-writable $WS $NOSTART \
+  || { echo "broker install failed"; exit 1; }
+"$AT" broker allow --user alice --revoker >/dev/null
+mkdir -p $WS/src $WS/notes
 printf '# Demo project\n' > $WS/README.md
 printf 'print("hello")\n' > $WS/src/app.py
 printf -- '- [ ] docs\n' > $WS/notes/TODO.md
-chown -R agenttrust-tools:agenttrust-tools $WS $TROOT && chmod 700 $WS $TROOT
-as agenttrust-tools "$AT" --home $TH init --no-issuer-key >/dev/null || { echo "tools init failed"; exit 1; }
-as agenttrust-tools "$AT" --home $TH server add demo-fs --env DEMO_TOKEN=$SECRET --pin "$FS" \
-  -- "$PY" -m agenttrust.demo.fs_server --root $WS >/dev/null || { echo "tools profile failed"; exit 1; }
+chown -R agenttrust-tools:agenttrust-tools $WS && chmod 700 $WS
+"$AT" broker add-server demo-fs --env DEMO_TOKEN=$SECRET --pin "$FS" \
+  -- "$PY" -m agenttrust.demo.fs_server --root $WS >/dev/null || { echo "add-server failed"; exit 1; }
 
-# --- broker side: key-less home; its demo-fs profile only reaches the tools host ----------
-mkdir -p $ROOT && chown agenttrust:agenttrust $ROOT && chmod 700 $ROOT
-as agenttrust "$AT" --home $H init --no-issuer-key >/dev/null || { echo "broker init failed"; exit 1; }
-as agenttrust "$AT" --home $H server add demo-fs -- "$AT" connect --socket $TSOCK --server demo-fs >/dev/null
-printf 'revokers = [%s]\n\n[[clients]]\nuid = %s\nagent = "claude-code"\nservers = ["demo-fs"]\n' \
-  "$(id -u alice)" "$(id -u agent1)" > /tmp/broker.toml
-install -o agenttrust -g agenttrust -m 600 /tmp/broker.toml $H/broker.toml && rm /tmp/broker.toml
-
-if [ "$MODE" = systemd ]; then
-  cp "$(dirname "$0")"/../../packaging/systemd/*.service /etc/systemd/system/
-  systemctl daemon-reload && systemctl start agenttrust-tools agenttrustd
-else
+if [ "$MODE" != systemd ]; then
   mkdir -p /run/agenttrust /run/agenttrust-tools && chmod 755 /run/agenttrust /run/agenttrust-tools
   chown agenttrust /run/agenttrust && chown agenttrust-tools /run/agenttrust-tools
   runuser -u agenttrust-tools -- "$AT" --home $TH host --socket $TSOCK --allow-user agenttrust 2>/tmp/host.log &
