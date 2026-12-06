@@ -24,6 +24,7 @@ dependencies = ["cryptography>=42"]
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
 interop = ["mcp>=1.20"]
+aws = ["boto3>=1.28"]
 
 [project.scripts]
 agenttrust = "agenttrust.cli:main"
