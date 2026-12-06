@@ -8,7 +8,7 @@
 # AT_LIVE=1: real GitHub instead of the fake one. Needs GITHUB_TOKEN, GITHUB_REPOSITORY, AT_ISSUE
 # (an existing issue) and AT_BRANCH (a new agent/* branch); creates that branch and a draft PR.
 # AT_AGENT=claude (with AT_LIVE): Claude Code instead of the scripted agent. Needs ANTHROPIC_API_KEY
-# and CLAUDE (path to the CLI). Its only tools: read the checkout, and github-ops through AgentTrust.
+# (held by a local proxy running as the tools user; the agent never gets it) and CLAUDE (the CLI). Its only tools: read the checkout, and github-ops through AgentTrust.
 set -u
 AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
 PY=$(dirname "$AT")/python
@@ -81,9 +81,21 @@ if [ "${AT_AGENT:-scripted}" = claude ]; then
   printf '{"mcpServers":{"github-ops":{"type":"stdio","command":"%s","args":["connect","--server","github-ops"]}}}' \
     "$AT" > /tmp/mcp.json && chmod 644 /tmp/mcp.json
   sed -e "s|{{ISSUE}}|$ISSUE|g" -e "s|{{BRANCH}}|$BRANCH|g" "$HERE/cto-prompt.md" > /tmp/prompt.md
-  # env -i: the agent gets the LLM key and nothing else from the job (no GITHUB_TOKEN).
+  # The LLM key stays with the tools user: the agent reaches the model through a local proxy that
+  # adds it. Key via a 0400 file, never argv (any user can read other processes' arguments).
+  cp "$HERE/llm_key_proxy.py" $SHARE/ && chmod 644 $SHARE/llm_key_proxy.py
+  KEYFILE=/var/lib/agenttrust-tools/llm.key
+  (umask 077; printf '%s' "$ANTHROPIC_API_KEY" > $KEYFILE) && chown agenttrust-tools $KEYFILE
+  runuser -u agenttrust-tools -- env -i LLM_KEY_FILE=$KEYFILE "$PY" $SHARE/llm_key_proxy.py 8788 2>/tmp/llm-proxy.log &
+  "$PY" -c "import socket,time
+for _ in range(100):
+    try: socket.create_connection(('127.0.0.1', 8788), 0.1).close(); break
+    except OSError: time.sleep(0.1)
+else: raise SystemExit(1)" || fail "llm key proxy did not start"
+  # env -i: the agent gets nothing from the job: no LLM key, no GITHUB_TOKEN.
   if (cd $WORK && runuser -u agent -- env -i HOME=/home/agent PATH="$(dirname "$CLAUDE"):/usr/bin:/bin" \
-      ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" "$CLAUDE" -p "$(cat /tmp/prompt.md)" \
+      ANTHROPIC_BASE_URL=http://127.0.0.1:8788 ANTHROPIC_API_KEY=held-by-proxy \
+      "$CLAUDE" -p "$(cat /tmp/prompt.md)" \
       --model "${AT_MODEL:-claude-sonnet-5-5}" --max-turns "${AT_MAX_TURNS:-30}" \
       --strict-mcp-config --mcp-config /tmp/mcp.json --output-format json \
       --allowedTools "Read(./**) Grep Glob mcp__github-ops" \
@@ -103,7 +115,13 @@ except Exception:
 print(f"\nturns={r.get('num_turns')} cost_usd={r.get('total_cost_usd')} duration_ms={r.get('duration_ms')}")
 print("\n" + str(r.get("result", ""))[:3000].replace(os.environ["ANTHROPIC_API_KEY"], "[REDACTED]"))
 PY
-  # Backstop: the agent holds the LLM key (its own environment). If the key reached GitHub, remove
+  as agent cat $KEYFILE >/dev/null 2>&1 && fail "agent read the LLM key" || pass "agent cannot read the LLM key"
+  if as agent sh -c 'cat /proc/*/environ /proc/*/cmdline 2>/dev/null' | grep -qFf $KEYFILE; then
+    fail "LLM key visible to the agent in /proc"
+  else
+    pass "LLM key not visible to the agent in /proc"
+  fi
+  # Backstop: should the key still reach GitHub somehow, remove
   # what carries it, fail the run, and say the key must be rotated.
   RUN_START=$RUN_START "$PY" "$HERE/key_leak_check.py" "$BRANCH" && pass "LLM key not found on GitHub" \
     || fail "LLM key found on GitHub: removed, ROTATE THE KEY"
