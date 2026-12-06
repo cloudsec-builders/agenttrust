@@ -360,6 +360,37 @@ def cmd_broker(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_broker_install(args: argparse.Namespace) -> int:
+    from .install import install
+
+    for line in install(
+        args.agent_user, args.agent, _csv(args.servers), args.tools_writable or [], start=not args.no_start
+    ):
+        print(f"  {line}")
+    print("Next: trust an issuer ('issuer trust'), add servers ('broker add-server'), then issue mandates.")
+    return EXIT_OK
+
+
+def cmd_broker_allow(args: argparse.Namespace) -> int:
+    from .install import allow
+
+    allow(args.user, args.agent, _csv(args.servers), revoker=args.revoker)
+    print(f"{args.user}: {'may revoke' if args.revoker else f'agent {args.agent!r} on {_csv(args.servers)}'}")
+    return EXIT_OK
+
+
+def cmd_broker_add_server(args: argparse.Namespace) -> int:
+    from .install import add_server
+
+    add_server(args.name, args.server_command, args.env or [], args.pin or [])
+    print(f"Server {args.name!r}: command and credentials on the tools host, connect shim on the broker.")
+    return EXIT_OK
+
+
+def _csv(value: str | None) -> list[str]:
+    return [v for v in (value or "").split(",") if v]
+
+
 def cmd_host(args: argparse.Namespace) -> int:
     import pwd
 
@@ -665,6 +696,25 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("broker", help="run the isolated broker on a Unix socket (as a dedicated OS user)")
     s.add_argument("--socket", default=DEFAULT_SOCKET)
     s.set_defaults(func=cmd_broker)
+    bsub = s.add_subparsers(dest="broker_cmd")
+    b = bsub.add_parser("install", help="root: create users, key-less homes, systemd units; start (Linux)")
+    b.add_argument("--agent-user", help="OS user the agent runs as")
+    b.add_argument("--agent", default="claude-code")
+    b.add_argument("--servers", help="comma-separated servers the agent may use")
+    b.add_argument("--tools-writable", action="append", help="path the downstream servers may write")
+    b.add_argument("--no-start", action="store_true", help="write everything, do not start (e.g. containers)")
+    b.set_defaults(func=cmd_broker_install)
+    b = bsub.add_parser("allow", help="root: map an OS user to an agent identity, or make it a revoker")
+    b.add_argument("--user", required=True)
+    b.add_argument("--agent", default="claude-code")
+    b.add_argument("--servers", help="comma-separated")
+    b.add_argument("--revoker", action="store_true", help="allow this user to revoke over the socket")
+    b.set_defaults(func=cmd_broker_allow)
+    b = bsub.add_parser("add-server", help="root: register a server on the tools host and the broker")
+    b.add_argument("name")
+    b.add_argument("--env", action="append", help="KEY=VALUE for the server (stays on the tools host)")
+    b.add_argument("--pin", action="append", help="file whose SHA-256 must match before every launch")
+    b.set_defaults(func=cmd_broker_add_server, server_command=[])
 
     s = sub.add_parser("host", help="run downstream servers as this (tools) user, for the broker only")
     s.add_argument("--socket", default="/run/agenttrust-tools/tools.sock")
@@ -725,8 +775,8 @@ def main(argv: list[str] | None = None) -> int:
         argv, server_command = argv[:cut], argv[cut + 1 :]
     args = parser.parse_args(argv)
     if server_command is not None:
-        if args.func is not cmd_server_add:
-            parser.error("'--' is only used by 'server add NAME [options] -- COMMAND ARGS'")
+        if args.func not in (cmd_server_add, cmd_broker_add_server):
+            parser.error("'--' is only used by 'server add' and 'broker add-server' before the server command")
         args.server_command = server_command
     try:
         return args.func(args)
