@@ -17,7 +17,7 @@ centralized team governance**. Basic security protections are never held back fo
 - Atomic, conservative revocation recovery and `revoke --all` (AT-05)
 - Authorization / forward / outcome log model and minimized agent-facing messages (AT-10)
 
-## 0.3 — isolated local broker (merged, unreleased): B1–B4 and B6 done; B5, B7, B8 open
+## 0.3 — isolated local broker (released 2026-12-06): B1–B4 and B6 done; B5, B7, B8 open
 
 Design: [BROKER_ARCHITECTURE.md](BROKER_ARCHITECTURE.md). Milestones:
 
