@@ -10,6 +10,10 @@ import io
 import os
 import posixpath
 
+import pytest
+
+pytest.importorskip("hypothesis")  # optional: the minimal-install job runs without dev extras
+
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 

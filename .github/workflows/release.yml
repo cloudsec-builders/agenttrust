@@ -58,5 +58,7 @@ jobs:
       - name: Draft release (a maintainer publishes it)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag
-          --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md. Verify with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "See CHANGELOG.md. Verify with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
