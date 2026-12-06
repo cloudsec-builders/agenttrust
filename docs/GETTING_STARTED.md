@@ -74,6 +74,37 @@ agenttrust check --mandate <id> --agent claude-code --server NAME \
 echo $?    # 0 allow, 3 deny, 2 invalid input
 ```
 
+### Writing a policy for a server you do not know yet
+
+```bash
+agenttrust tools --server NAME > tools.json                       # what the server offers
+agenttrust policy draft --tools tools.json --server NAME > policy.json
+```
+
+The draft treats tools by their server annotations:
+
+- **Read-only tools** get an allow rule whose required arguments are `CHANGE_ME`. That matches
+  nothing until you edit it, and `mandate issue` refuses the policy while a placeholder remains.
+- **Destructive tools** get an explicit deny.
+- **Everything else** stays denied.
+
+To learn which calls your agent really needs, use observation mode with a test workspace:
+
+```bash
+agenttrust mandate issue policy.json --ttl 1h
+agenttrust serve --server NAME --agent claude-code --observe 30m    # in the MCP client config
+# ... use the agent normally ...
+agenttrust policy suggest --mandate <id> > policy.v2.json           # review, then issue
+```
+
+`--observe` (`serve` only, at most 1 hour) forwards calls that were denied *only because the
+mandate did not plan them* (`tool_not_permitted`, `argument_not_permitted`):
+
+- each one is announced on stderr and logged with its argument values (redacted when long or
+  secret-like);
+- explicit denies, invalid paths, expiry, revocation and the protocol checks still apply;
+- **it is not an enforcement mode**, so do not use it with real data or credentials.
+
 ## 6. Connect an agent
 
 ```bash

@@ -193,6 +193,19 @@ recorded elsewhere. It is not tamper-proof audit evidence.
 | T15 | **Fail-open behavior** | Every error path denies. Allows and forwards that cannot be logged are not executed. | Bugs in the proxy. Mitigated by tests, not formally verified. |
 | T16 | **Excessive permissions** | Default deny, hidden tools, no wildcards, 1 h default TTL. | Broad rules written by the policy author. |
 
+## Observation mode
+
+`serve --observe` deliberately forwards calls that are denied only because the mandate does not
+plan them (`tool_not_permitted`, `argument_not_permitted`). It exists to write policies. It is:
+
+- limited to 1 hour and to `serve` (the broker has no such mode);
+- announced on stderr and in the log (`observe_mode_started`, `reason: observed`, `would_deny`);
+- unable to bypass explicit denies, path validation, expiry, revocation, pinning or the protocol
+  checks.
+
+It logs argument values for observed calls, redacted when long or secret-like, which is more than
+enforcement mode logs. Use it with test data only (`tests/test_policy_tools.py`).
+
 ## Tested bypass attempts
 
 | Attempt | Result | Test |

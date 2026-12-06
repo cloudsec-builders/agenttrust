@@ -405,7 +405,10 @@ class McpProxy:
             _log(f"ABORT {pending.tool} ({confirm.reason})")
             self._deny(msg, confirm)
             return False
-        _log(f"ALLOW {pending.tool} ({decision.reason})")
+        if decision.reason == "observed":
+            _log(f"OBSERVE {pending.tool}: {decision.detail}; forwarded only because observation mode is on")
+        else:
+            _log(f"ALLOW {pending.tool} ({decision.reason})")
         return True
 
     def _relay_client_notification(self, method: str, msg: dict[str, Any]) -> None:
@@ -590,13 +593,17 @@ class McpProxy:
             if not isinstance(tools, list):
                 result["tools"] = []
                 return None
-            visible = self.backend.visible_tools()
             kept, hidden = [], []
             for tool in tools:
                 name = tool.get("name") if isinstance(tool, dict) else None
                 execution = tool.get("execution") if isinstance(tool, dict) else None
                 needs_task = isinstance(execution, dict) and execution.get("taskSupport") == "required"
-                if isinstance(name, str) and name in visible and not needs_task and self.backend.definition_ok(tool):
+                if (
+                    isinstance(name, str)
+                    and self.backend.tool_visible(name)
+                    and not needs_task
+                    and self.backend.definition_ok(tool)
+                ):
                     kept.append(self._annotate(tool))
                 else:
                     hidden.append(name if isinstance(name, str) else "?")

@@ -38,6 +38,13 @@ All notable changes to this project are documented here. The format follows
   - `server add --pin FILE` checks SHA-256 hashes before every launch.
   - `packaging/systemd/agenttrust-tools.service`.
 
+- **Policy authoring:**
+  - `policy draft --tools SNAPSHOT` drafts a policy from server annotations (read-only → allow with
+    `CHANGE_ME` placeholders, destructive → deny). `mandate issue` refuses placeholders.
+  - `serve --observe DURATION` (max 1 h) forwards calls denied only because they were not planned,
+    and logs them.
+  - `policy suggest --mandate ID` turns observed calls into allow rules to review.
+
 ### Fixed
 - `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
   as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.
