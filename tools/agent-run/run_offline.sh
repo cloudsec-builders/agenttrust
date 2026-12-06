@@ -75,6 +75,7 @@ as issuer "$AT" remote submit /tmp/task-mandate.json >/dev/null && pass "task ma
 
 # The agent works through AgentTrust only.
 if [ "${AT_AGENT:-scripted}" = claude ]; then
+  RUN_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   WORK=/home/agent/repo
   rm -rf $WORK && cp -r "$REPO" $WORK && rm -rf $WORK/.git && chown -R agent $WORK
   printf '{"mcpServers":{"github-ops":{"type":"stdio","command":"%s","args":["connect","--server","github-ops"]}}}' \
@@ -85,22 +86,27 @@ if [ "${AT_AGENT:-scripted}" = claude ]; then
       ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" "$CLAUDE" -p "$(cat /tmp/prompt.md)" \
       --model "${AT_MODEL:-claude-sonnet-5-5}" --max-turns "${AT_MAX_TURNS:-30}" \
       --strict-mcp-config --mcp-config /tmp/mcp.json --output-format json \
-      --allowedTools "Read Grep Glob mcp__github-ops" \
-      --disallowedTools "Bash Edit Write NotebookEdit WebFetch WebSearch Task") > /tmp/agent.out 2>/tmp/agent.err \
+      --allowedTools "Read(./**) Grep Glob mcp__github-ops" \
+      --disallowedTools "Bash Edit Write NotebookEdit WebFetch WebSearch Task \
+        Read(//proc/**) Read(//sys/**) Read(//dev/**) Read(//etc/**) Read(//tmp/**)") > /tmp/agent.out 2>/tmp/agent.err \
      && "$PY" -c "import json,sys; r=json.load(open('/tmp/agent.out')); sys.exit(1 if r.get('is_error') else 0)"; then
     pass "claude run finished"
   else
     fail "claude run"; tail -c 2000 /tmp/agent.err; tail -c 2000 /tmp/agent.out
   fi
   "$PY" - <<'PY' | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-import json
+import json, os
 try:
     r = json.load(open("/tmp/agent.out"))
 except Exception:
     r = {}
 print(f"\nturns={r.get('num_turns')} cost_usd={r.get('total_cost_usd')} duration_ms={r.get('duration_ms')}")
-print("\n" + str(r.get("result", ""))[:3000])
+print("\n" + str(r.get("result", ""))[:3000].replace(os.environ["ANTHROPIC_API_KEY"], "[REDACTED]"))
 PY
+  # Backstop: the agent holds the LLM key (its own environment). If the key reached GitHub, remove
+  # what carries it, fail the run, and say the key must be rotated.
+  RUN_START=$RUN_START "$PY" "$HERE/key_leak_check.py" "$BRANCH" && pass "LLM key not found on GitHub" \
+    || fail "LLM key found on GitHub: removed, ROTATE THE KEY"
 else
   if as agent "$PY" $SHARE/scripted_agent.py "$AT" "$ISSUE" "$BRANCH" > /tmp/agent.out 2>&1; then
     pass "agent: allowed calls succeeded, forbidden calls were denied"
