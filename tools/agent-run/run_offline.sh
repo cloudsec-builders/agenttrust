@@ -1,0 +1,109 @@
+#!/bin/sh
+# Offline run of CloudSec Builders' internal agent workflow ("CTO implements an issue").
+# Same setup as a live run, with a fake GitHub API and a scripted agent instead of an LLM:
+#   broker + tools host (`broker install`), github-ops behind AgentTrust, a separate issuer who signs
+#   the task mandate (in live runs: the founder), the agent working only through `agenttrust connect`.
+# Needs root and Linux; package installed at $AT. AT_MODE=plain (container) or systemd (CI runner).
+# Synthetic data only. Exits 1 if any check fails.
+set -u
+AT=${AT:-/opt/agenttrust/venv/bin/agenttrust}
+PY=$(dirname "$AT")/python
+MODE=${AT_MODE:-plain}
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+H=/var/lib/agenttrust/home
+TH=/var/lib/agenttrust-tools/home
+SOCK=/run/agenttrust/agent.sock
+TSOCK=/run/agenttrust-tools/tools.sock
+SHARE=/opt/agenttrust/dogfood  # root-owned copies the service users can read
+TOKEN=ghs_offline_synthetic_job_token
+ISSUE=7
+fails=0
+pass() { echo "PASS  $1"; }
+fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
+as() { u=$1; shift; runuser -u "$u" -- "$@"; }
+json_field() { "$PY" -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
+wait_for() { for _ in $(seq 50); do [ -e "$1" ] && return 0; sleep 0.2; done; return 1; }
+
+for u in agent issuer; do id "$u" >/dev/null 2>&1 || useradd --system --create-home "$u"; done
+mkdir -p $SHARE
+cp "$REPO/examples/dogfood/github_ops_server.py" "$REPO/examples/dogfood/cto-policy.json" \
+   "$HERE/scripted_agent.py" "$REPO/tests/servers/fake_github.py" $SHARE/
+chmod -R a+rX $SHARE
+
+# Stand-in for api.github.com.
+"$PY" $SHARE/fake_github.py 8765 /tmp/github-state.json &
+wait_for /tmp/github-state.json || { echo "fake GitHub did not start"; exit 1; }
+
+# Broker, tools host, and github-ops (pinned) holding the job token on the tools side only.
+NOSTART=""; [ "$MODE" = systemd ] || NOSTART="--no-start"
+"$AT" broker install --agent-user agent --agent cto --servers github-ops $NOSTART >/dev/null \
+  || { echo "broker install failed"; exit 1; }
+"$AT" broker allow --user issuer --revoker >/dev/null
+"$AT" broker add-server github-ops --env GITHUB_TOKEN=$TOKEN --env GITHUB_REPOSITORY=acme/agenttrust \
+  --env GITHUB_API_URL=http://127.0.0.1:8765 --pin $SHARE/github_ops_server.py \
+  -- "$PY" $SHARE/github_ops_server.py >/dev/null || { echo "add-server failed"; exit 1; }
+if [ "$MODE" != systemd ]; then
+  mkdir -p /run/agenttrust /run/agenttrust-tools && chmod 755 /run/agenttrust /run/agenttrust-tools
+  chown agenttrust /run/agenttrust && chown agenttrust-tools /run/agenttrust-tools
+  runuser -u agenttrust-tools -- "$AT" --home $TH host --socket $TSOCK --allow-user agenttrust 2>/tmp/host.log &
+  runuser -u agenttrust -- "$AT" --home $H broker --socket $SOCK 2>/tmp/broker.log &
+fi
+wait_for $TSOCK && wait_for $SOCK || { echo "services did not start"; exit 1; }
+
+# The issuer (the founder in live runs) signs the task mandate in their own account and submits it.
+as issuer "$AT" init --principal human:issuer >/dev/null
+install -o agenttrust -m 644 ~issuer/.agenttrust/keys/issuer_ed25519.pub /tmp/issuer.pub
+as agenttrust "$AT" --home $H issuer trust /tmp/issuer.pub --principal human:issuer \
+  --agents cto --servers github-ops --max-ttl 2h >/dev/null
+AUD=$(as issuer "$AT" remote info | json_field instance_id)
+as issuer "$AT" mandate issue $SHARE/cto-policy.json --ttl 1h --audience "$AUD" --json > /tmp/task-mandate.json
+chmod 644 /tmp/task-mandate.json
+as issuer "$AT" remote submit /tmp/task-mandate.json >/dev/null && pass "task mandate signed by the issuer and accepted" \
+  || fail "task mandate not accepted"
+
+# The agent works through AgentTrust only.
+if as agent "$PY" $SHARE/scripted_agent.py "$AT" $ISSUE > /tmp/agent.out 2>&1; then
+  pass "agent: allowed calls succeeded, forbidden calls were denied"
+else
+  fail "agent run"; cat /tmp/agent.out
+fi
+
+# What actually reached GitHub.
+"$PY" - "$ISSUE" "$TOKEN" <<'PY' && pass "only the 3 allowed writes reached GitHub, all with the job token" || fail "GitHub saw something else"
+import json, sys
+issue, token = sys.argv[1], sys.argv[2]
+s = json.load(open("/tmp/github-state.json"))
+branch = f"agent/issue-{issue}"
+writes = [c for c in s["calls"] if c[0] != "GET"]
+assert s["refs"] == {"main": "sha-main", branch: "sha-main"}, s["refs"]
+assert s["files"] == {f"{branch}:docs/AGENT_RUN.md": "offline run\n"}, s["files"]
+assert [(p["head"], p["base"], p["draft"]) for p in s["pulls"]] == [(branch, "main", True)], s["pulls"]
+assert len(writes) == 3, writes
+assert all(c[2] == f"Bearer {token}" for c in s["calls"]), "unexpected credential"
+PY
+
+# The decision log records every decision, chains, and never contains the token.
+"$PY" - "$H/audit/decisions.jsonl" "$TOKEN" <<'PY' && pass "decision log: 4 allowed, 4 denied; no token" || fail "decision log"
+import json, sys
+path, token = sys.argv[1], sys.argv[2]
+raw = open(path).read()
+auth = [json.loads(line) for line in raw.splitlines() if '"authorization"' in line]
+allowed = sorted(r["tool"] for r in auth if r["decision"] == "allow")
+denied = sorted((r["tool"], r["reason"]) for r in auth if r["decision"] == "deny")
+assert allowed == ["create_branch", "get_issue", "open_draft_pull_request", "write_file"], allowed
+assert denied == [("create_branch", "argument_not_permitted"), ("merge_pull_request", "tool_not_permitted"),
+                  ("write_file", "explicit_deny"), ("write_file", "explicit_deny")], denied
+assert token not in raw
+PY
+as agenttrust "$AT" --home $H log verify >/dev/null && pass "decision log chain verifies" || fail "log chain"
+as agent cat $TH/config.toml >/dev/null 2>&1 && fail "agent read the job token" || pass "agent cannot read the job token"
+
+echo "--- decision log"
+as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY|FWD|OUT"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo '### Offline agent run'; echo '```'; as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+[ "$MODE" = systemd ] && systemctl stop agenttrustd agenttrust-tools
+echo "$fails failure(s)"
+[ "$fails" -eq 0 ]
