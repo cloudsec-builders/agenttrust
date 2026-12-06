@@ -30,7 +30,8 @@ fi
 fails=0
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
-as() { u=$1; shift; runuser -u "$u" -- "$@"; }
+# Clean environment: runuser would otherwise pass root's (GITHUB_TOKEN, the LLM key) to the user.
+as() { u=$1; shift; runuser -u "$u" -- env -i HOME="$(getent passwd "$u" | cut -d: -f6)" PATH=/usr/bin:/bin "$@"; }
 json_field() { "$PY" -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
 wait_for() { for _ in $(seq 50); do [ -e "$1" ] && return 0; sleep 0.2; done; return 1; }
 
@@ -116,11 +117,15 @@ print(f"\nturns={r.get('num_turns')} cost_usd={r.get('total_cost_usd')} duration
 print("\n" + str(r.get("result", ""))[:3000].replace(os.environ["ANTHROPIC_API_KEY"], "[REDACTED]"))
 PY
   as agent cat $KEYFILE >/dev/null 2>&1 && fail "agent read the LLM key" || pass "agent cannot read the LLM key"
-  if as agent sh -c 'cat /proc/*/environ /proc/*/cmdline 2>/dev/null' | grep -qFf $KEYFILE; then
-    fail "LLM key visible to the agent in /proc"
-  else
-    pass "LLM key not visible to the agent in /proc"
-  fi
+  # The agent lists what it can read in /proc; root compares, and names only the matching files.
+  as agent sh -c 'for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
+      c=$(tr "\0\n" "  " < "$f" 2>/dev/null) || continue; printf "%s\t%s\n" "$f" "$c"; done' \
+    | KEYFILE=$KEYFILE "$PY" -c "import os, sys
+key = open(os.environ['KEYFILE']).read().strip()
+hits = [line.split('\t', 1)[0] for line in sys.stdin if key in line]
+for f in hits:
+    print('key readable by the agent in', f)
+sys.exit(1 if hits else 0)" && pass "LLM key not visible to the agent in /proc" || fail "LLM key visible to the agent in /proc"
   # Backstop: should the key still reach GitHub somehow, remove
   # what carries it, fail the run, and say the key must be rotated.
   RUN_START=$RUN_START "$PY" "$HERE/key_leak_check.py" "$BRANCH" && pass "LLM key not found on GitHub" \
