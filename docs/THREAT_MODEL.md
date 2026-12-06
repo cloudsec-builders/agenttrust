@@ -181,7 +181,7 @@ recorded elsewhere. It is not tamper-proof audit evidence.
 | T3 | **Mandate modification** | Ed25519 signature, canonical JSON, domain separation, strict schema, verified at startup. | Whoever can read the issuer key or write `trusted_keys/` can mint mandates (AT-02, AT-06). |
 | T4 | **Bypass via other MCP features or protocol fields** | Method allowlist, per-method field allowlist, `_meta` allowlist, continuation and task fields rejected, `resultType` validation, server requests limited to `ping`, version validation. | New MCP features are refused until explicitly supported. Results of allowed calls are relayed unmodified. |
 | T5 | **Bypass outside the proxy** | Documented hardening (Claude Code sandbox and deny rules). | **Real** (AT-01). |
-| T6 | **Credential theft** | Credentials are passed only to the downstream process, with a minimal environment, and are never logged. | Same-user processes can read `config.toml` (AT-02). |
+| T6 | **Credential theft** (with per-session credentials: a stolen credential is short-lived and narrowed to the mandate; see CREDENTIALS.md) | Credentials are passed only to the downstream process, with a minimal environment, and are never logged. | Same-user processes can read `config.toml` (AT-02). |
 | T7 | **Parameter manipulation** | Unlisted arguments denied by default. Type-strict matching. The exact validated object is forwarded. | Broad rules (`any`, `additional_arguments = "allow"`) grant what they say. |
 | T8 | **Canonicalization** | Strict path canonicalization for allows, case-folded matching for denies, duplicate JSON keys rejected. | Servers may interpret non-path strings differently. |
 | T9 | **Path traversal** | `..` and absolute paths refused before forwarding. | Server-side symlinks are invisible to the proxy. |
@@ -192,6 +192,19 @@ recorded elsewhere. It is not tamper-proof audit evidence.
 | T14 | **Decision-log tampering** | Hash chain, `log verify`, 0600 files, no symlink following. | Whole-chain rewrite, tail truncation. |
 | T15 | **Fail-open behavior** | Every error path denies. Allows and forwards that cannot be logged are not executed. | Bugs in the proxy. Mitigated by tests, not formally verified. |
 | T16 | **Excessive permissions** | Default deny, hidden tools, no wildcards, 1 h default TTL. | Broad rules written by the policy author. |
+
+## Observation mode
+
+`serve --observe` deliberately forwards calls that are denied only because the mandate does not
+plan them (`tool_not_permitted`, `argument_not_permitted`). It exists to write policies. It is:
+
+- limited to 1 hour and to `serve` (the broker has no such mode);
+- announced on stderr and in the log (`observe_mode_started`, `reason: observed`, `would_deny`);
+- unable to bypass explicit denies, path validation, expiry, revocation, pinning or the protocol
+  checks.
+
+It logs argument values for observed calls, redacted when long or secret-like, which is more than
+enforcement mode logs. Use it with test data only (`tests/test_policy_tools.py`).
 
 ## Tested bypass attempts
 
