@@ -24,6 +24,7 @@ import json
 import os
 import pathlib
 import socket
+import sys
 import tomllib
 from typing import Any
 
@@ -32,6 +33,10 @@ from .errors import ConfigError, PolicyError
 from .fsutil import atomic_write, ensure_private_dir
 
 CONFIG_VERSION = 1
+# Broker-mode locations (`agenttrust broker install`). macOS has no /run, /var/lib or writable /srv.
+MACOS = sys.platform == "darwin"
+BROKER_SOCKET = "/Library/AgentTrust/run/broker/agent.sock" if MACOS else "/run/agenttrust/agent.sock"
+TOOLS_SOCKET = "/Library/AgentTrust/run/tools/tools.sock" if MACOS else "/run/agenttrust-tools/tools.sock"
 _SAFE_ENV = (
     "PATH",
     "HOME",

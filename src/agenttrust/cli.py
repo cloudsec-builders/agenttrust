@@ -15,7 +15,8 @@ from . import __version__
 from .config import Home
 
 EXIT_OK, EXIT_ERROR, EXIT_INVALID, EXIT_DENY = 0, 1, 2, 3
-DEFAULT_SOCKET = "/run/agenttrust/agent.sock"
+from .config import BROKER_SOCKET as DEFAULT_SOCKET  # noqa: E402
+from .config import TOOLS_SOCKET  # noqa: E402
 
 
 def _home(args: argparse.Namespace) -> Home:
@@ -801,7 +802,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(func=cmd_broker_add_server, server_command=[])
 
     s = sub.add_parser("host", help="run downstream servers as this (tools) user, for the broker only")
-    s.add_argument("--socket", default="/run/agenttrust-tools/tools.sock")
+    s.add_argument("--socket", default=TOOLS_SOCKET)
     s.add_argument("--allow-user", action="append", help="user name or uid allowed to connect (the broker)")
     s.set_defaults(func=cmd_host)
 

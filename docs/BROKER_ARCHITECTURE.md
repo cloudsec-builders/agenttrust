@@ -30,7 +30,7 @@ The design only relies on boundaries that were tested. Scripts are in `tools/bou
 | Per-user egress filtering (`iptables -m owner --uid-owner`) | same | Agent blocked from the "downstream API", broker not | steps 5a–5c |
 | Root in the same namespace | same | **Reads everything** | step 6 |
 | macOS peer credentials (`LOCAL_PEERCRED`, `LOCAL_PEERPID`) from Python | macOS 15.7, SIP enabled | uid and pid returned | ad-hoc check, 2026-12-03 |
-| macOS dedicated service user, launchd daemon, file isolation | macOS | **Not validated** (requires administrator changes). Planned validation step M1. | — |
+| macOS dedicated service users (`dscl`), launchd daemons, file and environment isolation | macOS (GitHub `macos-latest` runner, Python 3.15) | Same checks as Linux pass (27/27). The memory check is skipped (no `/proc`). | `broker_isolation.sh`, CI job `broker-isolation-macos` |
 | macOS per-user egress filtering (`pf` `user` rules) | macOS | **Not validated** | — |
 | macOS Keychain ACLs against a same-user process | macOS | **Not validated. Not relied on.** A same-user process can trigger access prompts, so it is not treated as a boundary. | — |
 
@@ -377,7 +377,7 @@ Validated by `tools/boundary-checks/broker_isolation.sh`, now with five users (a
 | B3 Revocation and issuer scope — **done** | Append-only revocation over the socket, sequence-based rollback protection, issuer scopes, audience binding | Un-revoke impossible through the socket; a rollback is detected; out-of-scope and wrong-audience mandates rejected |
 | B4 Tool pinning — **done** (trusted descriptions dropped: pinning already guarantees the approved text) | `--pin-tools`, digest checks, description override | Changed schema or description is hidden and denied |
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
-| B6 macOS | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
+| B6 macOS — **done** (validated on a GitHub macOS runner) | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
 | B7 Optional MRTR | Broker-held continuation state for form-mode elicitation | Forged, replayed and cross-call handles rejected; sampling still refused |
 | B8 `doctor` isolation report | Checks from AT-01 | Each condition produces a FAIL with remediation |
 
