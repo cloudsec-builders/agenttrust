@@ -46,13 +46,19 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture
-def proxy():
+@pytest.fixture(params=["env", "file"])
+def proxy(request, tmp_path):
     Upstream.seen = []
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
     port = free_port()
-    env = {**os.environ, "ANTHROPIC_API_KEY": KEY, "LLM_UPSTREAM": f"http://127.0.0.1:{upstream.server_port}"}
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    env["LLM_UPSTREAM"] = f"http://127.0.0.1:{upstream.server_port}"
+    if request.param == "env":
+        env["ANTHROPIC_API_KEY"] = KEY
+    else:
+        (tmp_path / "key").write_text(KEY + "\n")
+        env["LLM_KEY_FILE"] = str(tmp_path / "key")
     proc = subprocess.Popen([sys.executable, str(SCRIPT), str(port)], env=env, stderr=subprocess.PIPE)
     for _ in range(100):
         try:
@@ -101,8 +107,19 @@ def test_injects_key_and_drops_client_credentials(proxy):
     assert "authorization" not in seen["headers"] and "cookie" not in seen["headers"]
 
 
-@pytest.mark.parametrize("path", ["/", "/v2/messages", "/v1/../admin", "/v1/x\\y", "http://evil/v1/messages"])
-def test_refuses_paths_outside_v1(proxy, path):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/v2/messages",
+        "/v1/files",
+        "/v1/messagesX",
+        "/v1/messages/../files",
+        "/v1/messages\\x",
+        "http://evil/v1/messages",
+    ],
+)
+def test_refuses_other_paths(proxy, path):
     assert request(proxy, "POST", path, body=b"{}")[0] == 403
     assert Upstream.seen == []
 
