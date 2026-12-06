@@ -48,7 +48,19 @@ All notable changes to this project are documented here. The format follows
   acceptance script (27 checks pass; the `/proc` memory check does not apply). launchd has no
   sandbox comparable to systemd's, so on macOS the boundary is the separate users only.
 
+- **Assurance:**
+  - Property-based fuzzing (Hypothesis) of strict JSON, JSON-RPC framing, path canonicalization,
+    allow/deny consistency, policy evaluation and protocol sanitization. A deep profile runs in the
+    CI `fuzz` job.
+  - GitHub Actions pinned by commit SHA, with Dependabot for actions and pip.
+  - Release workflow: on a `vX.Y.Z` tag it builds, writes a CycloneDX SBOM, signs with Sigstore,
+    attests build provenance and creates a **draft** release (no PyPI).
+  - `docs/SECURITY_REVIEW_BRIEF.md` for an independent reviewer.
+
 ### Fixed
+- Path canonicalization was not idempotent: `./~` and `./C:x` normalized to a home or drive path
+  that is itself rejected. Found by the new property-based fuzzing; not a bypass (the forwarded
+  value stayed relative), now rejected up front.
 - `agenttrust server add NAME --env K=V -- CMD` treated `--env` (and any option after the name)
   as the command, because of `argparse.REMAINDER`. This affected the README example since 0.2.0.
 

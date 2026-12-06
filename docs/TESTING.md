@@ -51,6 +51,15 @@ lint, and a minimal install without the MCP SDK.
 **Manual verification** (not automated, needs a Claude account): the Claude Code runtime test
 described in [CLAUDE_CODE.md](CLAUDE_CODE.md). The Codex integration is not verified.
 
+## Property-based fuzzing
+
+`tests/test_properties.py` (Hypothesis) states security invariants over generated inputs: parsing
+never fails open, canonical paths never escape, anything an allow accepts the same deny catches,
+evaluation never raises and allows only with a matching rule, and sanitized calls carry only
+allowlisted fields. Every run uses 200 examples per property. The CI `fuzz` job uses
+`HYPOTHESIS_PROFILE=deep` (20,000). The deep run found the `./~` canonicalization defect fixed in
+this release.
+
 ## Writing tests
 
 - Every new allow path needs a matching negative test.
