@@ -151,9 +151,15 @@ def fetch_tools(home: Home, server: str) -> list[dict[str, Any]]:
     profile = home.server(server)
     # shortcut: first tools/list page only; a server that paginates makes pinning fail closed
     # (granted tool missing), follow nextCursor if one shows up.
-    with StdioMcpClient(profile.argv(), env=profile.process_env(), cwd=profile.cwd) as c:
-        c.initialize()
-        return c.list_tools()
+    argv = profile.argv()
+    env, minted = profile.launch_env()
+    try:
+        with StdioMcpClient(argv, env=env, cwd=profile.cwd) as c:
+            c.initialize()
+            return c.list_tools()
+    finally:
+        if minted and minted.revoke:
+            minted.revoke()
 
 
 def revoke_all(home: Home, reason: str = "") -> str:
@@ -205,6 +211,87 @@ def example_policy(agent: str = "claude-code", server: str = "demo-fs") -> dict[
             {"effect": "deny", "tool": "delete_directory", "description": "Destructive operations are never delegated"},
         ],
     }
+
+
+PLACEHOLDER = "CHANGE_ME"
+
+
+def draft_policy(tools: list[dict[str, Any]], agent: str, server: str) -> dict[str, Any]:
+    """A starting policy from a tools/list snapshot. Read-only tools get an allow rule whose required
+    arguments are CHANGE_ME (matches nothing until edited); destructive tools an explicit deny."""
+    rules: list[dict[str, Any]] = []
+    for tool in tools:
+        name, ann = tool.get("name"), tool.get("annotations") or {}
+        if not isinstance(name, str):
+            continue
+        required = (tool.get("inputSchema") or {}).get("required") or []
+        if ann.get("readOnlyHint") is True:
+            rule: dict[str, Any] = {"effect": "allow", "tool": name, "description": "read-only (server annotation)"}
+            if required:
+                rule["arguments"] = {arg: {"equals": PLACEHOLDER} for arg in required}
+            rules.append(rule)
+        elif ann.get("destructiveHint") is True:
+            rules.append({"effect": "deny", "tool": name, "description": "destructive (server annotation)"})
+    return {
+        "subject": {"agent": agent},
+        "server": server,
+        "purpose": f"DRAFT: review every rule and replace {PLACEHOLDER}; unlisted tools stay denied",
+        "rules": rules,
+    }
+
+
+def suggest_policy(home: Home, mandate_ref: str) -> tuple[dict[str, Any], list[str]]:
+    """The mandate's policy plus allow rules for the calls observation mode let through."""
+    mandate = load_for_check(home, mandate_ref)
+    policy = {
+        k: mandate.raw[k] for k in ("subject", "server", "purpose", "rules", "credential_scope") if k in mandate.raw
+    }
+    policy["rules"] = list(policy["rules"])
+    calls: dict[tuple[str, frozenset[str]], list[dict[str, Any]]] = {}
+    for rec in DecisionLog(home.audit_path).records():
+        if (
+            rec.get("event") == "authorization"
+            and rec.get("mandate_id") == mandate.mandate_id
+            and rec.get("reason") == "observed"
+        ):
+            args = rec.get("observed_arguments") or {}
+            calls.setdefault((rec["tool"], frozenset(args)), []).append(args)
+    warnings: list[str] = []
+    for (tool, names), observed in sorted(calls.items(), key=lambda kv: (kv[0][0], sorted(kv[0][1]))):
+        constraints: dict[str, Any] = {}
+        for name in sorted(names):
+            values = [a[name] for a in observed if not isinstance(a[name], dict)]
+            redacted = len(observed) - len(values)  # too long or secret-like: logged only as a hash
+            if redacted:
+                warnings.append(f"{tool}.{name}: {redacted} observed value(s) were redacted; add them by hand")
+            if not values:
+                constraints[name] = {"equals": PLACEHOLDER}
+                continue
+            unique = sorted({json.dumps(v, sort_keys=True) for v in values})
+            decoded = [json.loads(u) for u in unique]
+            constraints[name] = (
+                {"path_one_of": decoded}
+                if "path" in name and all(_canonical(v) for v in decoded)
+                else {"one_of": decoded}
+            )
+        rule: dict[str, Any] = {
+            "effect": "allow",
+            "tool": tool,
+            "description": f"suggested from {len(observed)} observed call(s)",
+        }
+        if constraints:
+            rule["arguments"] = constraints
+        policy["rules"].append(rule)
+    return policy, warnings
+
+
+def _canonical(value: Any) -> bool:
+    from .paths import canonical_path
+
+    try:
+        return canonical_path(value) == value
+    except PolicyError:
+        return False
 
 
 def validate_policy(policy: Any) -> None:

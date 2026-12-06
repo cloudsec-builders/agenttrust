@@ -62,6 +62,8 @@ class AuthorizationBackend(Protocol):
 
     def visible_tools(self) -> set[str]: ...
 
+    def tool_visible(self, name: str) -> bool: ...
+
     def definition_ok(self, tool: dict[str, Any]) -> bool: ...
 
     def definitions_changed(self) -> None: ...
@@ -76,6 +78,9 @@ class AuthorizationBackend(Protocol):
 
     def record_event(self, event: dict[str, Any]) -> None: ...
 
+
+# Only "not planned" denials can be observed; explicit denies, bad paths, expiry etc. always deny.
+OBSERVABLE = {"tool_not_permitted", "argument_not_permitted"}
 
 # Outcomes recorded for a forwarded call (see docs/THREAT_MODEL.md, AT-10).
 OUTCOMES = {
@@ -205,6 +210,9 @@ class Authorizer:
         self.revocations = revocations
         self.log = log
         self.clock = clock
+        # Observation mode (serve --observe): until this time, calls denied only because the
+        # mandate does not plan them are let through and logged as would_deny.
+        self.observe_until: dt.datetime | None = None
         # Pinned tools whose definition this session's tools/list showed unchanged.
         self._verified_tools: set[str] = set()
 
@@ -215,6 +223,15 @@ class Authorizer:
 
     def visible_tools(self) -> set[str]:
         return self.mandate.allowed_tools()
+
+    def _observing(self) -> bool:
+        return self.observe_until is not None and self.clock() < self.observe_until
+
+    def tool_visible(self, name: str) -> bool:
+        if name in self.mandate.allowed_tools():
+            return True
+        hard_denied = {r.tool for r in self.mandate.rules if r.effect == "deny" and r.unconditional}
+        return self._observing() and name not in hard_denied
 
     def describe_tool(self, tool: str) -> str:
         return describe_constraints(self.mandate, tool)
@@ -269,6 +286,10 @@ class Authorizer:
         except Exception as exc:  # noqa: BLE001 - any evaluation failure must deny
             decision = deny("evaluation_error", type(exc).__name__)
 
+        observed = None
+        if not decision.allowed and decision.reason in OBSERVABLE and self._observing():
+            observed = decision.reason
+            decision = Decision("allow", "observed", None, f"would be denied ({observed})")
         event = {
             "event": "authorization",
             "call_id": call_id,
@@ -278,6 +299,13 @@ class Authorizer:
             "constrained_values": self._constrained_values(tool, arguments),
             **decision.as_dict(),
         }
+        if observed:
+            # Observation is an explicit developer mode: values (redacted when secret-like) are kept so
+            # `policy suggest` can propose rules.
+            event["would_deny"] = observed
+            event["observed_arguments"] = (
+                {str(k)[:128]: redact_value(v) for k, v in arguments.items()} if isinstance(arguments, dict) else {}
+            )
         try:
             self.record_event(event)
         except AuditError as exc:

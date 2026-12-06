@@ -71,6 +71,22 @@ class ServerProfile:
     inherit_env: bool
     cwd: str | None
     pins: dict[str, str] = dataclasses.field(default_factory=dict)  # file path -> sha256 hex
+    credentials: dict[str, Any] | None = None  # credential spec minted per session (credentials.py)
+
+    def launch_env(self, session: dict[str, Any] | None = None) -> tuple[dict[str, str], Any]:
+        """Environment for one launch: minimal env, session info, and a freshly minted credential.
+
+        Returns (env, minted); call ``minted.revoke()`` (if any) when the session ends.
+        """
+        from .credentials import SESSION_ENV, mint
+
+        env = self.process_env()
+        if session is not None:
+            env[SESSION_ENV] = json.dumps(session)  # forwarded by `agenttrust connect` to a tools host
+        minted = mint(self.credentials, session) if self.credentials else None
+        if minted:
+            env.update(minted.env)
+        return env, minted
 
     def argv(self) -> list[str]:
         """Command line to launch, after checking every pinned file (fail closed)."""
@@ -182,7 +198,12 @@ class Home:
             raise ConfigError(
                 f"unknown server profile {name!r} (configured: {known}); add one with 'agenttrust server add'"
             )
-        return _parse_server(name, raw)
+        return self._with_credentials(_parse_server(name, raw))
+
+    def _with_credentials(self, profile: ServerProfile) -> ServerProfile:
+        from .credentials import load_spec
+
+        return dataclasses.replace(profile, credentials=load_spec(self.root, profile.name))
 
     def servers(self) -> dict[str, ServerProfile]:
         return {n: _parse_server(n, raw) for n, raw in self.load_config().get("servers", {}).items()}

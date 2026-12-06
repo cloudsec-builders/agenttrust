@@ -43,6 +43,21 @@ All notable changes to this project are documented here. The format follows
   these commands. The static `packaging/systemd` files are removed; the units are generated with the
   real install path.
 
+- **Short-lived downstream credentials:**
+  - `agenttrust server credentials NAME SPEC` makes the launcher mint a credential per session:
+    a GitHub App installation token, revoked at session end, or AWS STS `AssumeRole` named after
+    the mandate for CloudTrail.
+  - A signed mandate `credential_scope` can only narrow it.
+  - Minting failure refuses the session.
+  - `boto3` is optional (`agenttrust[aws]`).
+
+- **Policy authoring:**
+  - `policy draft --tools SNAPSHOT` drafts a policy from server annotations (read-only → allow with
+    `CHANGE_ME` placeholders, destructive → deny). `mandate issue` refuses placeholders.
+  - `serve --observe DURATION` (max 1 h) forwards calls denied only because they were not planned,
+    and logs them.
+  - `policy suggest --mandate ID` turns observed calls into allow rules to review.
+
 - **macOS broker (milestone B6):** `broker install` creates hidden service users with `dscl` and
   two launchd daemons under `/Library/AgentTrust`. Validated on a GitHub macOS runner by the same
   acceptance script (27 checks pass; the `/proc` memory check does not apply). launchd has no

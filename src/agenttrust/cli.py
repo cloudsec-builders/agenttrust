@@ -52,12 +52,32 @@ def cmd_policy_example(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_policy_draft(args: argparse.Namespace) -> int:
+    from .canonical import strict_loads
+    from .ops import draft_policy
+
+    _print_json(draft_policy(strict_loads(pathlib.Path(args.tools).read_bytes()), args.agent, args.server))
+    return EXIT_OK
+
+
+def cmd_policy_suggest(args: argparse.Namespace) -> int:
+    from .ops import suggest_policy
+
+    policy, warnings = suggest_policy(_home(args), args.mandate)
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    _print_json(policy)
+    return EXIT_OK
+
+
 def cmd_policy_validate(args: argparse.Namespace) -> int:
     from .config import load_policy_file
     from .ops import validate_policy
 
     validate_policy(load_policy_file(pathlib.Path(args.policy)))
     print(f"{args.policy}: valid")
+    if "CHANGE_ME" in pathlib.Path(args.policy).read_text():
+        print("warning: the policy still contains CHANGE_ME placeholders; 'mandate issue' refuses it", file=sys.stderr)
     return EXIT_OK
 
 
@@ -68,6 +88,9 @@ def cmd_mandate_issue(args: argparse.Namespace) -> int:
 
     home = _home(args)
     policy = load_policy_file(pathlib.Path(args.policy))
+    if "CHANGE_ME" in json.dumps(policy):
+        _err("the policy still contains CHANGE_ME placeholders: replace them before issuing")
+        return EXIT_INVALID
     from .canonical import strict_loads
 
     pins = strict_loads(pathlib.Path(args.pin_tools).read_bytes()) if args.pin_tools else None
@@ -239,6 +262,17 @@ def cmd_server_add(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_server_credentials(args: argparse.Namespace) -> int:
+    from .canonical import strict_loads
+    from .credentials import save_spec
+
+    home = _home(args)
+    home.server(args.name)  # the profile must exist
+    path = save_spec(home.root, args.name, strict_loads(pathlib.Path(args.spec).read_bytes()))
+    print(f"Short-lived credentials for {args.name!r} will be minted per session ({path}, 0600).")
+    return EXIT_OK
+
+
 def cmd_server_list(args: argparse.Namespace) -> int:
     for name, prof in sorted(_home(args).servers().items()):
         env_names = ", ".join(sorted(prof.env)) or "-"
@@ -285,13 +319,45 @@ def cmd_serve(args: argparse.Namespace) -> int:
         f"(expires {m.raw['expires_at']})",
         file=sys.stderr,
     )
-    proxy = McpProxy(authorizer, argv, env=profile.process_env(), cwd=profile.cwd)
+    if args.observe:
+        import datetime as dt
+
+        from .timeutil import parse_duration, utcnow
+
+        try:
+            span = parse_duration(args.observe)
+        except AgentTrustError as exc:
+            _err(str(exc))
+            return EXIT_INVALID
+        if span > dt.timedelta(hours=1):
+            _err("--observe is limited to 1h")
+            return EXIT_INVALID
+        authorizer.observe_until = utcnow() + span
+        print(
+            f"[agenttrust] WARNING: OBSERVATION MODE until {authorizer.observe_until.isoformat()}: calls the "
+            "mandate does not plan are FORWARDED and logged. Not an enforcement mode.",
+            file=sys.stderr,
+        )
+        authorizer.record_event({"event": "observe_mode_started", "until": authorizer.observe_until.isoformat()})
+    from .credentials import session_for
+
+    try:
+        env, minted = profile.launch_env(session_for(m))
+    except AgentTrustError as exc:
+        _err(f"refusing to start the protected MCP server: {exc}")
+        return EXIT_ERROR
+    proxy = McpProxy(authorizer, argv, env=env, cwd=profile.cwd)
     import signal
 
     for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda *_: proxy.stop())
     code = proxy.run()
+    if minted and minted.revoke:
+        try:
+            minted.revoke()
+        except AgentTrustError as exc:
+            print(f"[agenttrust] could not revoke the session credential: {exc}", file=sys.stderr)
     # The client-reader thread may still be blocked on stdin; a normal
     # interpreter shutdown would abort on the locked stdin buffer. All state
     # (decision log, downstream process) is already flushed and closed here.
@@ -599,6 +665,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--agent", default="claude-code")
     s.add_argument("--server", default="demo-fs")
     s.set_defaults(func=cmd_policy_example)
+    s = pol.add_parser("draft", help="draft a policy from a tools snapshot ('agenttrust tools ...')")
+    s.add_argument("--tools", required=True, help="tools/list snapshot JSON")
+    s.add_argument("--agent", default="claude-code")
+    s.add_argument("--server", required=True)
+    s.set_defaults(func=cmd_policy_draft)
+    s = pol.add_parser("suggest", help="the mandate's policy plus rules for calls seen in observation mode")
+    s.add_argument("--mandate", required=True, help="mandate id or file used with 'serve --observe'")
+    s.set_defaults(func=cmd_policy_suggest)
     s = pol.add_parser("validate", help="validate a policy file")
     s.add_argument("policy")
     s.set_defaults(func=cmd_policy_validate)
@@ -684,6 +758,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cwd")
     s.add_argument("--pin", action="append", help="file whose SHA-256 must match before every launch (repeatable)")
     s.set_defaults(func=cmd_server_add, server_command=[])  # the command comes after "--", see main()
+    s = srv.add_parser("credentials", help="mint a short-lived credential per session (AWS STS, GitHub App)")
+    s.add_argument("name")
+    s.add_argument("spec", help="JSON credential spec, see docs/CREDENTIALS.md")
+    s.set_defaults(func=cmd_server_credentials)
     s = srv.add_parser("list", help="list server profiles")
     s.set_defaults(func=cmd_server_list)
 
@@ -692,6 +770,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--agent", required=True, help="agent identity this proxy instance represents")
     s.add_argument("--mandate", help="mandate id or file (default: newest active mandate for agent+server)")
     s.add_argument("--session", help="session binding (only needed for session-bound mandates)")
+    s.add_argument(
+        "--observe",
+        metavar="DURATION",
+        help="observation mode, max 1h: let through calls the mandate does not plan, and log them for "
+        "'policy suggest'. Explicit denies, bad paths, expiry and revocation are still enforced.",
+    )
     s.set_defaults(func=cmd_serve)
 
     s = sub.add_parser("broker", help="run the isolated broker on a Unix socket (as a dedicated OS user)")
