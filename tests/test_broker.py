@@ -427,3 +427,46 @@ def test_pins_stored_and_validated(home, tmp_path):
     home.config_path.write_text(home.config_path.read_text().replace(prof.pins[str(f.resolve())], "short"))
     with pytest.raises(ConfigError, match="pins"):
         home.server("p")
+
+
+def test_session_scope_reaches_tools_host_and_token_is_revoked(home, broker, tools_host, fake_github):
+    from agenttrust.credentials import save_spec
+
+    spec, requests = fake_github
+    th, host_path = tools_host()
+    save_spec(th.root, "rec", spec)
+    home.add_server(
+        "rec",
+        sys.executable,
+        ["-m", "agenttrust", "connect", "--socket", host_path, "--server", "rec"],
+        env={"PYTHONPATH": subprocess_env()["PYTHONPATH"]},
+    )
+    broker_mandate(home, policy={**recorder_policy(), "credential_scope": {"github": {"repositories": ["docs"]}}})
+    path = broker((ME, "claude-code", ["rec"]))
+    with shim(path) as c:
+        c.initialize()
+        assert "GITHUB_TOKEN" in json.loads(result_text(c.call_tool("env_dump", {})))
+    assert requests[0]["body"]["repositories"] == ["docs"]  # the mandate's scope crossed broker -> host
+    for _ in range(100):
+        if any(r["method"] == "DELETE" for r in requests):
+            break
+        time.sleep(0.05)
+    assert requests[-1]["method"] == "DELETE"
+    assert "ghs_synthetic" not in home.config_path.read_text()
+
+
+def test_agent_cannot_send_session_to_broker(home, broker):
+    broker_mandate(home)
+    path = broker((ME, "claude-code", ["rec"]))
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(path)
+        s.sendall(
+            json.dumps(
+                {
+                    "server": "rec",
+                    "session": {"mandate_id": "x", "expires_at": "2099-01-01T00:00:00Z", "credential_scope": None},
+                }
+            ).encode()
+            + b"\n"
+        )
+        assert "error" in json.loads(s.makefile("rb").readline())

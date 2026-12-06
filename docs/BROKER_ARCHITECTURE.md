@@ -228,20 +228,21 @@ The broker protects only capabilities whose access requires something the agent 
 `agenttrust broker` and `agenttrust connect` implement milestone B1. On Linux:
 
 ```bash
-sudo useradd --system --create-home agenttrust
 sudo python3 -m venv /opt/agenttrust/venv && sudo /opt/agenttrust/venv/bin/pip install .
-sudo -u agenttrust /opt/agenttrust/venv/bin/agenttrust --home /var/lib/agenttrust/home init --no-issuer-key
-# server profiles as the agenttrust user; mandates are issued by the human and submitted (section 7)
-sudo -u agenttrust tee /var/lib/agenttrust/home/broker.toml <<'TOML'
-[[clients]]
-uid = 1002              # the OS user the agent runs as
-agent = "claude-code"
-servers = ["demo-fs"]
-TOML
-sudo cp packaging/systemd/agenttrustd.service /etc/systemd/system/ && sudo systemctl enable --now agenttrustd
+sudo /opt/agenttrust/venv/bin/agenttrust broker install --agent-user alice-agent --servers github
+sudo /opt/agenttrust/venv/bin/agenttrust broker allow --user alice --revoker      # the human issuer
+sudo /opt/agenttrust/venv/bin/agenttrust broker add-server github --env GITHUB_TOKEN=... \
+  --pin /usr/local/bin/github-mcp-server -- /usr/local/bin/github-mcp-server stdio
 # as the agent's user:
-claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttrust connect --server demo-fs
+claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttrust connect --server github
 ```
+
+`broker install` (Linux, root) creates the `agenttrust` and `agenttrust-tools` users, their key-less
+homes, `broker.toml`, and the two hardened systemd units (no privileges or capabilities), then
+starts them. `broker add-server` registers a server on both sides: the real command, credentials
+and pins on the tools host, and the `connect` shim on the broker. `broker allow` edits the uid
+mapping. Prefer short-lived credentials (`server credentials`, see CREDENTIALS.md) over `--env`
+tokens.
 
 Validated by `tools/boundary-checks/broker_isolation.sh`, which runs in CI under systemd and was run
 locally in a Debian container (plain mode, 2026-12-05). With the broker, a mapped agent user and an
@@ -348,16 +349,7 @@ The broker's profile for that server is the ordinary shim
 (`agenttrust connect --socket /run/agenttrust-tools/tools.sock --server NAME`), so the proxy code
 is unchanged. Neither process holds any privilege, and the broker never sees the credentials.
 
-```bash
-sudo useradd --system --create-home agenttrust-tools
-sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home init --no-issuer-key
-sudo -u agenttrust-tools agenttrust --home /var/lib/agenttrust-tools/home server add github \
-  --env GITHUB_TOKEN=... --pin /usr/local/bin/github-mcp-server -- /usr/local/bin/github-mcp-server stdio
-sudo -u agenttrust agenttrust --home /var/lib/agenttrust/home server add github \
-  -- /opt/agenttrust/venv/bin/agenttrust connect --socket /run/agenttrust-tools/tools.sock --server github
-sudo cp packaging/systemd/agenttrust-tools.service /etc/systemd/system/
-sudo systemctl enable --now agenttrust-tools
-```
+Set up by `agenttrust broker install` and `agenttrust broker add-server` (section 6).
 
 **Executable pinning:** `server add --pin FILE` (repeatable) records the SHA-256 of each file. The
 files are checked before every launch, in the host, the broker and `serve`, and any change refuses

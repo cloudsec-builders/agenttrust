@@ -41,6 +41,7 @@ from typing import IO, Any
 from .audit import DecisionLog
 from .canonical import strict_loads
 from .config import Home
+from .credentials import SESSION_ENV, session_for, validate_session
 from .errors import AgentTrustError, ConfigError
 from .fsutil import write_private_file
 from .mcp.proxy import McpProxy
@@ -234,6 +235,7 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
         argv = profile.argv()  # pinned files checked before anything is promised to the client
         mandate_path = find_current_mandate(home, agent, server, broker=True)
         authorizer = Authorizer.from_home(home, mandate_path, TrustedContext(agent, server))
+        env, minted = profile.launch_env(session_for(authorizer.mandate))
     except (AgentTrustError, OSError, ValueError) as exc:
         with contextlib.suppress(AgentTrustError):
             log.append({"event": "broker_refused", "op": op, "peer_uid": uid, "detail": str(exc)[:300]})
@@ -247,7 +249,7 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
     proxy = McpProxy(
         authorizer,
         argv,
-        env=profile.process_env(),
+        env=env,
         cwd=profile.cwd,
         client_in=rfile,
         client_out=wfile,
@@ -255,7 +257,8 @@ def handle_connection(home: Home, conn: socket.socket) -> None:
     try:
         proxy.run()
     finally:
-        conn.close()  # also unblocks the proxy's client reader if the downstream side ended first
+        conn.close()
+        _revoke(minted)  # also unblocks the proxy's client reader if the downstream side ended first
 
 
 def serve_socket(home: Home, path: pathlib.Path) -> None:
@@ -320,10 +323,17 @@ def handle_host_connection(home: Home, conn: socket.socket, allowed_uids: set[in
         conn.settimeout(HELLO_TIMEOUT)
         hello = strict_loads(_recv_line(conn))
         conn.settimeout(None)  # back to blocking before the fd is handed to the server
-        if not isinstance(hello, dict) or set(hello) != {"server"} or not isinstance(hello["server"], str):
-            raise BrokerError('hello must be {"server": str}')
+        if (
+            not isinstance(hello, dict)
+            or set(hello) - {"server", "session"}
+            or not isinstance(hello.get("server"), str)
+        ):
+            raise BrokerError('hello must be {"server": str, "session": {...} (optional)}')
+        # The session (mandate id, expiry, credential scope) comes from the broker, the only allowed peer.
+        session = validate_session(hello["session"]) if "session" in hello else None
         profile = home.server(hello["server"])
         argv = profile.argv()
+        env, minted = profile.launch_env(session)
     except (AgentTrustError, OSError, ValueError) as exc:
         print(f"[agenttrust] tools host refused: {exc}", file=sys.stderr, flush=True)
         with contextlib.suppress(OSError):
@@ -334,10 +344,9 @@ def handle_host_connection(home: Home, conn: socket.socket, allowed_uids: set[in
         (json.dumps({"ok": True, "agent": "tools-host", "server": profile.name, "mandate_id": "-"}) + "\n").encode()
     )
     try:
-        proc = subprocess.Popen(
-            argv, stdin=conn.fileno(), stdout=conn.fileno(), env=profile.process_env(), cwd=profile.cwd
-        )
+        proc = subprocess.Popen(argv, stdin=conn.fileno(), stdout=conn.fileno(), env=env, cwd=profile.cwd)
     except OSError as exc:
+        _revoke(minted)
         print(f"[agenttrust] tools host cannot start {profile.name!r}: {exc}", file=sys.stderr, flush=True)
         conn.close()
         return
@@ -346,6 +355,15 @@ def handle_host_connection(home: Home, conn: socket.socket, allowed_uids: set[in
     )
     conn.close()  # the server holds its own copy of the socket
     proc.wait()
+    _revoke(minted)
+
+
+def _revoke(minted: Any) -> None:
+    if minted and minted.revoke:
+        try:
+            minted.revoke()
+        except AgentTrustError as exc:
+            print(f"[agenttrust] could not revoke a session credential: {exc}", file=sys.stderr, flush=True)
 
 
 def connect(path: str, server: str, agent: str | None) -> int:
@@ -359,6 +377,8 @@ def connect(path: str, server: str, agent: str | None) -> int:
     hello: dict[str, Any] = {"server": server}
     if agent:
         hello["agent"] = agent
+    if os.environ.get(SESSION_ENV):  # set by the broker when this shim reaches a tools host
+        hello["session"] = json.loads(os.environ[SESSION_ENV])
     conn.sendall((json.dumps(hello) + "\n").encode())
     rfile = conn.makefile("rb")
     try:

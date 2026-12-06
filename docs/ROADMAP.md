@@ -30,7 +30,8 @@ Design: [BROKER_ARCHITECTURE.md](BROKER_ARCHITECTURE.md). Milestones:
 7. B7 optional broker-held multi-round-trip support for form elicitation (AT-08)
 8. B8 `doctor` isolation report (AT-01)
 
-Also: credential brokering (GitHub App tokens, AWS STS session policies), Codex runtime
+Done since: short-lived credentials per session (GitHub App tokens, AWS STS with session policies,
+see CREDENTIALS.md). Next: Codex runtime
 verification, Streamable HTTP transport.
 
 ## 0.4 — policy ergonomics

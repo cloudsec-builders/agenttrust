@@ -114,6 +114,9 @@ valid arguments.
 - `tool_digests` (optional, set with `mandate issue --pin-tools SNAPSHOT`): `{tool: "sha256:<hex>"}`
   for every allowed tool. A tool whose current definition differs is hidden and denied
   (`tool_definition_unverified`); a pinned tool must be listed in the session before it can be called.
+- `credential_scope` (optional, written in the policy file): narrows the short-lived credential
+  minted for the session (GitHub repositories and permissions, AWS session policy). It can only
+  narrow. See [CREDENTIALS.md](CREDENTIALS.md).
 - Mandates are immutable. To change a grant, issue a new mandate and revoke the old one.
 
 ## Version 1 (deprecated)

@@ -151,9 +151,15 @@ def fetch_tools(home: Home, server: str) -> list[dict[str, Any]]:
     profile = home.server(server)
     # shortcut: first tools/list page only; a server that paginates makes pinning fail closed
     # (granted tool missing), follow nextCursor if one shows up.
-    with StdioMcpClient(profile.argv(), env=profile.process_env(), cwd=profile.cwd) as c:
-        c.initialize()
-        return c.list_tools()
+    argv = profile.argv()
+    env, minted = profile.launch_env()
+    try:
+        with StdioMcpClient(argv, env=env, cwd=profile.cwd) as c:
+            c.initialize()
+            return c.list_tools()
+    finally:
+        if minted and minted.revoke:
+            minted.revoke()
 
 
 def revoke_all(home: Home, reason: str = "") -> str:
