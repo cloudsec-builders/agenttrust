@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
+## [Unreleased]
+
+### Added
+- **Dogfooding (live agent run):**
+  - `.github/workflows/agent-cto.yml`: founder-triggered live run of Claude Code as the CTO agent.
+    Its only route to GitHub is `github-ops` through AgentTrust, under the task mandate
+    `examples/dogfood/cto-policy.json`. The LLM key lives in the `agent-llm` environment, so every
+    run waits for the founder's approval.
+  - `tools/agent-run/llm_key_proxy.py`: local proxy run as the tools user that holds the LLM API
+    key, so the agent holds none. The agent talks to it with a placeholder key. It forwards only
+    `/v1/messages*` and `/v1/models*`, drops client credential headers, and logs method, path and
+    status only. The key is read from a 0400 file, never from a command line.
+  - `tools/agent-run/key_leak_check.py`: post-run backstop. It scans the agent's branch, the PRs
+    from it and comments posted since the run started for the LLM key (plain or base64), removes
+    any hit, and exits 1 on a hit or an API error.
+
+### Fixed
+- `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
+  `runuser` no longer passes root's variables (such as `GITHUB_TOKEN` and the LLM key) to the
+  service users.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
