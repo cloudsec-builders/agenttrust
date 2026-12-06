@@ -205,6 +205,7 @@ on Linux and launchd on macOS. See [docs/BROKER_ARCHITECTURE.md](docs/BROKER_ARC
 [Codex](docs/CODEX.md) ·
 [Testing](docs/TESTING.md) ·
 [Roadmap](docs/ROADMAP.md) ·
+[Product strategy](docs/PRODUCT_STRATEGY.md) ·
 [Changelog](CHANGELOG.md) ·
 [Security policy](SECURITY.md) ·
 [Security review brief](docs/SECURITY_REVIEW_BRIEF.md) ·
