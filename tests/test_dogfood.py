@@ -1,5 +1,6 @@
 """Dogfooding: our coding agent's only GitHub capability, behind AgentTrust (offline, fake GitHub)."""
 
+import json
 import sys
 import threading
 
@@ -29,9 +30,7 @@ def github():
     server.shutdown()
 
 
-@pytest.fixture
-def cto(home, github):
-    """A coding-agent session ("cto") behind AgentTrust with the dogfood mandate."""
+def session(home, github, policy):
     env = {
         "GITHUB_TOKEN": TOKEN,
         "GITHUB_REPOSITORY": "acme/agenttrust",
@@ -39,10 +38,35 @@ def cto(home, github):
         "PYTHONPATH": subprocess_env()["PYTHONPATH"],
     }
     home.add_server("github-ops", sys.executable, [str(DOGFOOD / "github_ops_server.py")], env=env)
-    signed, _ = issue_mandate(home, load_policy_file(DOGFOOD / "cto-policy.json"))
-    client = StdioMcpClient(serve_argv(home, "github-ops", "cto", signed["mandate_id"]), env=subprocess_env())
+    signed, _ = issue_mandate(home, policy)
+    client = StdioMcpClient(
+        serve_argv(home, "github-ops", policy["subject"]["agent"], signed["mandate_id"]), env=subprocess_env()
+    )
     client.start()
     client.initialize()
+    return client
+
+
+@pytest.fixture
+def cto(home, github):
+    """A coding-agent session ("cto") behind AgentTrust with the dogfood mandate."""
+    client = session(home, github, load_policy_file(DOGFOOD / "cto-policy.json"))
+    yield client
+    client.close()
+
+
+def ciso_policy(pr):
+    # As run_offline.sh does: the placeholder is replaced by the number when the mandate is issued.
+    policy = load_policy_file(DOGFOOD / "ciso-policy.json")
+    if pr is not None:
+        policy = json.loads(json.dumps(policy).replace('"PR_NUMBER"', str(pr)))
+    return policy
+
+
+@pytest.fixture
+def ciso(home, github):
+    """A reviewer session ("ciso") whose mandate names pull request 12."""
+    client = session(home, github, ciso_policy(12))
     yield client
     client.close()
 
@@ -125,3 +149,43 @@ def test_decision_log_records_without_the_token(cto, home):
     decisions = [(r["tool"], r["decision"]) for r in log_records(home) if r.get("event") == "authorization"]
     assert decisions == [("create_branch", "allow"), ("create_branch", "deny")]
     assert TOKEN not in home.audit_path.read_text()
+
+
+def test_ciso_reads_and_comments_on_its_pull_request_only(ciso, github):
+    assert {t["name"] for t in ciso.list_tools()} == {"get_pull_request", "comment"}
+    pull = result_text(call(ciso, "get_pull_request", number=12))
+    assert pull.startswith("UNTRUSTED PULL REQUEST CONTENT") and "--- diff\n+# Reviewer" in pull
+    assert not is_denied(call(ciso, "comment", number=12, body="advisory review"))
+    assert github["comments"] == [{"body": "advisory review"}]
+
+
+@pytest.mark.parametrize(
+    "tool,args,reason",
+    [
+        ("get_pull_request", {"number": 13}, "argument_not_permitted"),
+        ("get_pull_request", {"number": "12"}, "argument_not_permitted"),
+        ("comment", {"number": 13, "body": "x"}, "argument_not_permitted"),
+        ("get_issue", {"number": 12}, "tool_not_permitted"),
+        ("create_branch", {"branch": "agent/x"}, "tool_not_permitted"),
+        (
+            "write_file",
+            {"branch": "agent/x", "path": "README.md", "content": "x", "message": "m"},
+            "tool_not_permitted",
+        ),
+        ("open_draft_pull_request", {"branch": "agent/x", "title": "t", "body": "b"}, "tool_not_permitted"),
+    ],
+)
+def test_ciso_cannot_act_outside_its_pull_request(ciso, github, tool, args, reason):
+    r = call(ciso, tool, **args)
+    assert is_denied(r) and f"({reason})" in result_text(r)
+    assert not [c for c in github["calls"] if c[0] != "GET"]
+
+
+def test_ciso_template_without_a_number_allows_nothing(home, github):
+    client = session(home, github, ciso_policy(None))
+    try:
+        assert is_denied(call(client, "get_pull_request", number=12))
+        assert is_denied(call(client, "comment", number=12, body="x"))
+    finally:
+        client.close()
+    assert not github["calls"]

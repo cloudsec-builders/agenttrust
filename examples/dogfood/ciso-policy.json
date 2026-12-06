@@ -1,0 +1,11 @@
+{
+  "subject": {"agent": "ciso"},
+  "server": "github-ops",
+  "purpose": "CISO agent: review one pull request and post an advisory comment on it; no write to code",
+  "rules": [
+    {"effect": "allow", "tool": "get_pull_request", "arguments": {"number": {"equals": "PR_NUMBER"}},
+     "description": "PR_NUMBER is replaced by the pull request number when the mandate is issued; left as is, it matches nothing"},
+    {"effect": "allow", "tool": "comment", "arguments": {"number": {"equals": "PR_NUMBER"}, "body": {"any": true}},
+     "description": "Comments only on the pull request under review"}
+  ]
+}

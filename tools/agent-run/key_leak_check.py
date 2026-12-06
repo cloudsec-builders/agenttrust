@@ -1,8 +1,9 @@
 """Backstop after a live Claude run: did the LLM key reach GitHub through the agent's writes?
 
-Usage (root, after the run): RUN_START=<iso> python key_leak_check.py BRANCH
+Usage (root, after the run): RUN_START=<iso> python key_leak_check.py [BRANCH]
 Env: GITHUB_TOKEN, GITHUB_REPOSITORY, ANTHROPIC_API_KEY. Scans the branch's files vs main, the
-title and body of PRs from that branch, and issue comments posted since RUN_START. Removes every
+title and body of PRs from that branch (no BRANCH: an agent that writes no branch, both skipped),
+and issue comments posted since RUN_START. Removes every
 hit (comment deleted, PR body replaced and PR closed, branch deleted). Exits 1 on any hit or on an
 API error, since an unverified run must not count as clean.
 """
@@ -20,7 +21,7 @@ API = f"{BASE_URL}/repos/{os.environ['GITHUB_REPOSITORY']}"
 KEY = os.environ["ANTHROPIC_API_KEY"]
 if not API.startswith(("https://", "http://127.0.0.1:")):
     sys.exit("GITHUB_API_URL must be https (or http://127.0.0.1 in tests)")
-BRANCH = sys.argv[1]
+BRANCH = sys.argv[1] if len(sys.argv) > 1 else None
 SINCE = os.environ["RUN_START"]
 HEADERS = {
     "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
@@ -43,11 +44,11 @@ def leaks(text: object) -> bool:
 
 
 hits = []
-ref = urllib.parse.quote(BRANCH, safe="")
+ref = urllib.parse.quote(BRANCH or "", safe="")
 try:
-    branch_exists = True
+    branch_exists = BRANCH is not None
     try:
-        compare = call("GET", f"/compare/main...{BRANCH}")
+        compare = call("GET", f"/compare/main...{BRANCH}") if BRANCH else {"files": []}
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
@@ -60,7 +61,7 @@ try:
         if leaks(f.get("patch", "")) or leaks(text):
             hits.append(("file", f["filename"]))
     owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
-    pulls = call("GET", f"/pulls?state=all&head={owner}:{ref}") or []
+    pulls = (call("GET", f"/pulls?state=all&head={owner}:{ref}") or []) if BRANCH else []
     for pr in pulls:
         if leaks(pr.get("title", "")) or leaks(pr.get("body") or ""):
             hits.append(("pr", pr["number"]))
