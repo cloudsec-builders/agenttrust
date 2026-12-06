@@ -1,0 +1,52 @@
+name: Agent CTO (live, Claude Code)
+# Founder-triggered: Claude Code implements one issue and opens a draft PR. Its only route to GitHub
+# is github-ops through AgentTrust (task mandate examples/dogfood/cto-policy.json). The LLM key lives
+# in the `agent-llm` environment: every run waits for the founder's approval; spend cap at the provider.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to implement
+        required: true
+        type: number
+      max_turns:
+        description: Maximum agent turns
+        required: false
+        default: 30
+        type: number
+permissions:
+  contents: write       # agent/* branch and files only; the mandate enforces the scope
+  pull-requests: write  # draft PR; the token has no `workflows` permission
+  issues: read
+concurrency:
+  group: agent-run
+  cancel-in-progress: false
+
+jobs:
+  cto:
+    runs-on: ubuntu-latest
+    environment: agent-llm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install AgentTrust system-wide and Claude Code (pinned)
+        run: |
+          sudo "$(command -v python)" -m venv /opt/agenttrust/venv
+          sudo /opt/agenttrust/venv/bin/pip install -q .
+          npm install -g @anthropic-ai/claude-code@2.1.337
+          echo "CLAUDE=$(command -v claude)" >> "$GITHUB_ENV"
+      - name: Agent run (systemd)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AT_ISSUE: ${{ inputs.issue }}
+          AT_BRANCH: agent/issue-${{ inputs.issue }}-run-${{ github.run_id }}
+          AT_MAX_TURNS: ${{ inputs.max_turns }}
+        run: >
+          sudo --preserve-env=GITHUB_STEP_SUMMARY,GITHUB_TOKEN,GITHUB_REPOSITORY,ANTHROPIC_API_KEY,AT_ISSUE,AT_BRANCH,AT_MAX_TURNS,CLAUDE
+          AT_LIVE=1 AT_AGENT=claude AT_MODE=systemd sh tools/agent-run/run_offline.sh
