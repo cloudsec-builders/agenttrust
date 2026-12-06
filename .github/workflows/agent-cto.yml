@@ -50,3 +50,25 @@ jobs:
         run: >
           sudo --preserve-env=GITHUB_STEP_SUMMARY,GITHUB_TOKEN,GITHUB_REPOSITORY,ANTHROPIC_API_KEY,AT_ISSUE,AT_BRANCH,AT_MAX_TURNS,CLAUDE
           AT_LIVE=1 AT_AGENT=claude AT_MODE=systemd sh tools/agent-run/run_offline.sh
+
+  ci:
+    # Separate job and token: it can start workflows, the agent's job cannot. Runs only after a
+    # clean agent run (a failed check means the branch may have been removed).
+    needs: cto
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Run CI on the agent's branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: agent/issue-${{ inputs.issue }}-run-${{ github.run_id }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/branches/$BRANCH" --silent 2>/dev/null; then
+            gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+            echo "CI dispatched on $BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No branch $BRANCH (the agent opened no PR): nothing to test" >> "$GITHUB_STEP_SUMMARY"
+          fi

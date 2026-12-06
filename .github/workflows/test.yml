@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # PRs opened by agent runs use the job token, which triggers no pull_request workflow;
+  # agent-cto.yml dispatches this workflow on the agent's branch instead.
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
