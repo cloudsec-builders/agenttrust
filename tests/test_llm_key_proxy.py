@@ -3,11 +3,9 @@
 import http.client
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
 
@@ -40,18 +38,11 @@ class Upstream(BaseHTTPRequestHandler):
     do_GET = do_POST
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(params=["env", "file"])
 def proxy(request, tmp_path):
     Upstream.seen = []
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
-    port = free_port()
     env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     env["LLM_UPSTREAM"] = f"http://127.0.0.1:{upstream.server_port}"
     if request.param == "env":
@@ -59,16 +50,15 @@ def proxy(request, tmp_path):
     else:
         (tmp_path / "key").write_text(KEY + "\n")
         env["LLM_KEY_FILE"] = str(tmp_path / "key")
-    proc = subprocess.Popen([sys.executable, str(SCRIPT), str(port)], env=env, stderr=subprocess.PIPE)
-    for _ in range(100):
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
-            break
-        except OSError:
-            time.sleep(0.05)
+    proc = subprocess.Popen([sys.executable, str(SCRIPT), "0"], env=env, stderr=subprocess.PIPE, text=True)
+    line = proc.stderr.readline()  # "llm key proxy on 127.0.0.1:PORT", or nothing if it died
+    if "llm key proxy on" not in line:
+        proc.kill()
+        pytest.fail(f"proxy did not start: {line}{proc.communicate(timeout=10)[1]}")
+    port = int(line.rsplit(":", 1)[1])
     yield port
     proc.terminate()
-    stderr = proc.communicate(timeout=10)[1].decode()
+    stderr = proc.communicate(timeout=10)[1]
     upstream.shutdown()
     assert KEY not in stderr
 

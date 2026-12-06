@@ -89,8 +89,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     port = int(sys.argv[1])
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"llm key proxy on 127.0.0.1:{port}", file=sys.stderr, flush=True)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)  # port 0: the OS picks one (tests)
+    print(f"llm key proxy on 127.0.0.1:{server.server_address[1]}", file=sys.stderr, flush=True)
     server.serve_forever()
 
 
