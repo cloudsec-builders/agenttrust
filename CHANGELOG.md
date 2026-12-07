@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
+## [Unreleased]
+
+### Added
+- **Dogfooding (live agent run):**
+  - `.github/workflows/agent-cto.yml`: founder-triggered live run of Claude Code as the CTO agent.
+    Its only route to GitHub is `github-ops` through AgentTrust, under the task mandate
+    `examples/dogfood/cto-policy.json`. The LLM key lives in the `agent-llm` environment, so every
+    run waits for the founder's approval. After a clean run, a separate job with only
+    `actions: write` dispatches `test.yml` on the agent's branch, so CI checks show on its PR
+    (PRs opened with the job token trigger no `pull_request` workflow).
+  - `.github/workflows/agent-ciso.yml`: founder-triggered advisory review of one pull request by
+    Claude Code as the CISO agent. Under `examples/dogfood/ciso-policy.json` it may only read that
+    pull request and comment on it; the template allows nothing until the run fills in the number.
+    It reads `main`, never a checkout of the pull request's code, and its token cannot write code.
+  - `github-ops` (`examples/dogfood/github_ops_server.py`): new read-only tool `get_pull_request`
+    (title, body and diff, marked untrusted).
+  - `tools/agent-run/llm_key_proxy.py`: local proxy run as the tools user that holds the LLM API
+    key, so the agent holds none. The agent talks to it with a placeholder key. It forwards only
+    `/v1/messages*` and `/v1/models*`, drops client credential headers, and logs method, path and
+    status only. The key is read from a 0400 file, never from a command line.
+  - `tools/agent-run/key_leak_check.py`: post-run backstop. It scans the agent's branch, the PRs
+    from it and issue and pull request conversation comments posted since the run started (not
+    review or commit comments) for the LLM key (plain or base64), removes any hit, and exits 1 on
+    a hit or an API error. Without a branch (the CISO agent), only those comments are scanned.
+
+### Fixed
+- `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
+  `runuser` no longer passes root's variables (such as `GITHUB_TOKEN` and the LLM key) to the
+  service users.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
