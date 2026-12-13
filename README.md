@@ -146,6 +146,10 @@ claude mcp add --transport stdio agenttrust -- /opt/agenttrust/venv/bin/agenttru
 A four- to five-user acceptance script checks this boundary in CI on every change, under systemd
 on Linux and launchd on macOS. See [docs/BROKER_ARCHITECTURE.md](docs/BROKER_ARCHITECTURE.md).
 
+![AgentTrust broker architecture: agent, broker and tools host as three OS users](docs/architecture/agenttrust-architecture.png)
+
+Source: [docs/architecture/agenttrust-architecture.drawio](docs/architecture/agenttrust-architecture.drawio), editable in draw.io (diagrams.net).
+
 ## What AgentTrust guarantees, and what it does not
 
 > **AgentTrust does not protect capabilities reachable outside its MCP enforcement boundary.**

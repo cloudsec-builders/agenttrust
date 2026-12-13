@@ -4,6 +4,10 @@ Status: **B1–B4 and B6 implemented and validated on Linux and macOS; B5, B7, B
 removing the limitations that a same-user proxy cannot remove. It addresses audit findings AT-01,
 AT-02, AT-06, AT-07, AT-08 and AT-09.
 
+![AgentTrust broker architecture](architecture/agenttrust-architecture.png)
+
+Diagram source: [architecture/agenttrust-architecture.drawio](architecture/agenttrust-architecture.drawio).
+
 ## 1. Problem
 
 In 0.2.x the proxy, its keys, its credentials, its revocation state and the agent usually all run
