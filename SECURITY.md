@@ -1,8 +1,36 @@
 # Security policy
 
+## Report a vulnerability
+
+**Do not open a public issue.** Report privately, in one of two ways:
+
+1. **GitHub (preferred):** [open a private report](https://github.com/cloudsec-builders/agenttrust/security/advisories/new)
+   (or **Security** tab → **Report a vulnerability**). Only the maintainers see it. You need to be
+   signed in to GitHub.
+2. **Email:** contact@cloudsecbuilders.com with the subject `Security report`, if you cannot use GitHub.
+
+Please include:
+
+- the AgentTrust version (`agenttrust --version`) and how you run it;
+- the configuration or mandate involved;
+- a minimal reproduction using **synthetic data only**: never send real credentials, tokens or keys;
+- what you expected and what happened.
+
+What happens next:
+
+- We acknowledge your report within **5 business days**.
+- We confirm the issue, then keep you informed in the same private report or email thread.
+- Fixes that do not risk regressions are released as soon as they are verified. We publish an
+  advisory once a fix is available, and credit you if you wish.
+
+Highest priority: a tool call forwarded without an allow decision (proxy boundary bypass), signature
+verification issues, and fail-open behavior. Limitations listed under
+[What it does not enforce](#what-it-does-not-enforce) are known and documented; a report showing one of
+them is worse than described is still welcome.
+
 ## Status
 
-AgentTrust 0.3.0 (unreleased) is **alpha** software. It addresses part of an independent (Codex) security audit
+AgentTrust 0.3.0 is **alpha** software. It addresses part of an independent (Codex) security audit
 (findings AT-01 to AT-10; status per finding in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)), but
 has not had a full independent security review. Do not make it the only control protecting
 production cloud or source-control privileges.
@@ -36,7 +64,7 @@ For MCP tool calls that pass through `agenttrust serve`:
 | Version | Supported |
 |---|---|
 | 0.3.x (main) | yes |
-| 0.2.1 | until 0.3.0 is released |
+| 0.2.1 | no (upgrade to 0.3.0) |
 | 0.2.0 | no (upgrade to 0.2.1: fixes AT-03, AT-04, AT-05, AT-10) |
 | 0.1.x | no (upgrade; the version 1 checker remains available in 0.2) |
 
@@ -44,16 +72,3 @@ For MCP tool calls that pass through `agenttrust serve`:
 
 No independent human review has been done yet. `docs/SECURITY_REVIEW_BRIEF.md` describes scope,
 claims to break and how to run everything, for whoever performs one.
-
-## Reporting a vulnerability
-
-Use GitHub's private vulnerability reporting
-(**Security → Report a vulnerability** on https://github.com/cloudsec-builders/agenttrust).
-Please include the version, configuration, and a minimal reproduction using synthetic data. Do not
-open public issues for vulnerabilities, and never include real credentials.
-
-We aim to acknowledge reports within 5 business days. Fixes that do not risk regressions are
-released as soon as they are verified.
-
-Bypasses of the proxy boundary (a tool call forwarded without an allow decision), signature
-verification issues and fail-open behaviors are the highest priority.
