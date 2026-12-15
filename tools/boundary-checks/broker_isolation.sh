@@ -117,7 +117,9 @@ as agent1 cat $WS/README.md >/dev/null 2>&1 && fail "agent read the workspace di
 grep -q $SECRET $H/config.toml && fail "credential in broker config" || pass "broker config holds no server credential"
 as agenttrust cat $TH/config.toml >/dev/null 2>&1 && fail "broker read tools config" || pass "broker cannot read the tools host's credentials"
 as agent1 cat $TH/config.toml >/dev/null 2>&1 && fail "agent read tools config" || pass "agent cannot read the tools host's credentials"
-as agent1 "$AT" connect --socket $TSOCK --server demo-fs </dev/null 2>&1 | grep -q "not allowed" && pass "agent cannot bypass the broker to reach the tools host" || fail "agent reached the tools host"
+# Keep the output: this check failed intermittently on macOS CI, and only the message tells a real bypass apart.
+out=$(as agent1 "$AT" connect --socket $TSOCK --server demo-fs </dev/null 2>&1)
+echo "$out" | grep -q "not allowed" && pass "agent cannot bypass the broker to reach the tools host" || fail "agent reached the tools host (output: $out)"
 as agenttrust-tools cat $H/config.toml >/dev/null 2>&1 && fail "tools user read broker config" || pass "tools user cannot read broker state"
 as agenttrust-tools sh -c "cat /tmp/alice.pub > $H/trusted_keys/rogue.pub" 2>/dev/null && fail "tools user added a trusted key" || pass "tools user cannot add a trusted key"
 
