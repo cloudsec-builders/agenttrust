@@ -108,6 +108,8 @@ def test_allowed_flow_reaches_github_as_a_draft_pr(cto, github):
     [
         ("create_branch", {"branch": "main"}, "argument_not_permitted"),
         ("create_branch", {"branch": "release/v1"}, "argument_not_permitted"),
+        # ".." in a path_under argument is rejected by canonical_path before any rule is evaluated.
+        ("create_branch", {"branch": "agent/../main"}, "invalid_path"),
         (
             "write_file",
             {"branch": "main", "path": "README.md", "content": "x", "message": "m"},
@@ -132,6 +134,17 @@ def test_allowed_flow_reaches_github_as_a_draft_pr(cto, github):
             "write_file",
             {"branch": "agent/x", "path": "../other-repo/x", "content": "x", "message": "m"},
             "invalid_path",
+        ),
+        (
+            "write_file",
+            {"branch": "agent/x", "path": "docs/../.github/workflows/ci.yml", "content": "x", "message": "m"},
+            "invalid_path",
+        ),
+        # "./" is dropped by canonical_path, so the deny rule on examples/dogfood still matches.
+        (
+            "write_file",
+            {"branch": "agent/x", "path": "./examples/dogfood/cto-policy.json", "content": "{}", "message": "m"},
+            "explicit_deny",
         ),
         ("open_draft_pull_request", {"branch": "main", "title": "t", "body": "b"}, "argument_not_permitted"),
         ("merge_pull_request", {"number": 1}, "tool_not_permitted"),
