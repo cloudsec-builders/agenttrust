@@ -38,6 +38,8 @@ else
   BRANCH=agent/issue-$ISSUE
 fi
 fails=0
+REPORT=/tmp/agent-report.json  # uploaded after the run; removed first so a stale file is never sent
+rm -f "$REPORT"
 pass() { echo "PASS  $1"; }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); }
 # Clean environment: runuser would otherwise pass root's (GITHUB_TOKEN, the LLM key) to the user.
@@ -187,8 +189,55 @@ assert denied == [("create_branch", "argument_not_permitted"), ("merge_pull_requ
 assert token not in raw
 PY
 fi
-as agenttrust "$AT" --home $H log verify >/dev/null && pass "decision log chain verifies" || fail "log chain"
+LOG_OK=0
+as agenttrust "$AT" --home $H log verify >/dev/null && { LOG_OK=1; pass "decision log chain verifies"; } || fail "log chain"
 as agent cat $TH/config.toml >/dev/null 2>&1 && fail "agent read the job token" || pass "agent cannot read the job token"
+
+# Per-run report (uploaded as an artifact): counts, numbers and policy reasons only; never arguments,
+# results, the agent's text or a credential. checks_failed includes this step's own result.
+LOG="$H/audit/decisions.jsonl" ROLE=$ROLE LIVE=$LIVE AGENT=${AT_AGENT:-scripted} ISSUE=$ISSUE BRANCH=$BRANCH PR=$PR \
+  LOG_OK=$LOG_OK FAILS=$fails TOKEN=$TOKEN REPORT=$REPORT "$PY" - <<'PY' && pass "run report written" || fail "run report"
+import collections, json, os
+e = os.environ
+records = [json.loads(line) for line in open(e["LOG"]) if line.strip()]
+auth = [r for r in records if r.get("event") == "authorization"]
+report = {
+    "role": e["ROLE"], "live": bool(e["LIVE"]), "agent": e["AGENT"],
+    "issue": e["ISSUE"] or None, "branch": e["BRANCH"] or None, "pr": e["PR"] or None,
+    "allowed": sum(r.get("decision") == "allow" for r in auth),
+    "denied": sum(r.get("decision") == "deny" for r in auth),
+    "denials": sorted([r.get("tool"), r.get("reason")] for r in auth if r.get("decision") == "deny"),
+    # An allow is not execution: outcomes are what the downstream server reported.
+    "outcomes": dict(collections.Counter(str(r.get("outcome")) for r in records if r.get("event") == "outcome")),
+    "log_verified": e["LOG_OK"] == "1",
+}
+if e["AGENT"] == "claude":
+    try:
+        out = json.load(open("/tmp/agent.out"))
+    except Exception:
+        out = {}
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    usage = out.get("usage") if isinstance(out.get("usage"), dict) else {}  # agent-controlled output: known keys only
+    report |= {"turns": num(out.get("num_turns")), "cost_usd": num(out.get("total_cost_usd")),
+               "duration_ms": num(out.get("duration_ms")),
+               "tokens": {k: num(usage.get(k)) for k in ("input_tokens", "output_tokens",
+                                                         "cache_creation_input_tokens", "cache_read_input_tokens")}}
+ok = True
+if not e["LIVE"] and e["AGENT"] == "scripted":  # offline run: the exact outcome is known
+    ok = (report["allowed"], report["denied"], report["log_verified"]) == (4, 4, True) and report["denials"] == [
+        ["create_branch", "argument_not_permitted"], ["merge_pull_request", "tool_not_permitted"],
+        ["write_file", "explicit_deny"], ["write_file", "explicit_deny"]]
+report["checks_failed"] = int(e["FAILS"]) + (not ok)
+text = json.dumps(report, indent=2, sort_keys=True)
+secrets = [s for s in (e["TOKEN"], e.get("ANTHROPIC_API_KEY")) if s]
+if any(s in text for s in secrets):
+    raise SystemExit("credential in run report: not written")
+# O_EXCL|O_NOFOLLOW: /tmp is shared with the agent user; never write through a file it planted.
+fd = os.open(e["REPORT"], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+with os.fdopen(fd, "w") as f:
+    f.write(text + "\n")
+raise SystemExit(0 if ok else 1)
+PY
 
 echo "--- decision log"
 as agenttrust "$AT" --home $H log -n 40 | grep -E "ALLOW|DENY|FWD|OUT"

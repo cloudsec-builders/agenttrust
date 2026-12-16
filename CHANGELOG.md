@@ -28,6 +28,11 @@ All notable changes to this project are documented here. The format follows
     from it and issue and pull request conversation comments posted since the run started (not
     review or commit comments) for the LLM key (plain or base64), removes any hit, and exits 1 on
     a hit or an API error. Without a branch (the CISO agent), only those comments are scanned.
+  - Per-run report: `tools/agent-run/run_offline.sh` writes `/tmp/agent-report.json` (allowed and
+    denied counts, denial reasons, reported outcomes, log verification, failed checks; for Claude
+    Code runs, turns, cost, duration and token counts). It holds no tool arguments, results or agent
+    text, and is not written if it would contain the job token or the LLM key. The agent workflows
+    and the offline CI job upload it as an artifact, even when the run fails.
 
 ### Fixed
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
