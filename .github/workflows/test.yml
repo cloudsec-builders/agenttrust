@@ -126,3 +126,10 @@ jobs:
           sudo /opt/agenttrust/venv/bin/pip install -q .
       - name: Offline agent run (systemd)
         run: sudo --preserve-env=GITHUB_STEP_SUMMARY AT_MODE=systemd sh tools/agent-run/run_offline.sh
+      - name: Upload the run report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-report-offline
+          path: /tmp/agent-report.json
+          if-no-files-found: warn

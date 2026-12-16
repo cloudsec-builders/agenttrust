@@ -51,3 +51,10 @@ jobs:
         run: >
           sudo --preserve-env=GITHUB_STEP_SUMMARY,GITHUB_TOKEN,GITHUB_REPOSITORY,ANTHROPIC_API_KEY,AT_PR,AT_MAX_TURNS,CLAUDE
           AT_LIVE=1 AT_AGENT=claude AT_ROLE=ciso AT_MODE=systemd sh tools/agent-run/run_offline.sh
+      - name: Upload the run report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-report-ciso
+          path: /tmp/agent-report.json
+          if-no-files-found: warn
