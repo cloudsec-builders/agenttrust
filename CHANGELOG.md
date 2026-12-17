@@ -33,6 +33,13 @@ All notable changes to this project are documented here. The format follows
     Code runs, turns, cost, duration and token counts). It holds no tool arguments, results or agent
     text, and is not written if it would contain the job token or the LLM key. The agent workflows
     and the offline CI job upload it as an artifact, even when the run fails.
+  - Weekly report: `tools/agent-run/weekly_report.py` lists the agent workflow runs of the last
+    days and totals their report artifacts (runs, failed runs and checks, allowed and denied calls,
+    denial reasons, Claude Code's cost estimate). A run without a readable report is listed as
+    such. Report content is validated as untrusted; the token is never sent to the artifact
+    storage redirect; an API error fails the report. `.github/workflows/agent-weekly-report.yml`
+    runs it on Mondays and on demand with a read-only token (`actions: read`, `contents: read`),
+    no secret and no LLM, and uploads the JSON summary.
 
 ### Fixed
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
