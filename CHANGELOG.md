@@ -40,6 +40,11 @@ All notable changes to this project are documented here. The format follows
     storage redirect; an API error fails the report. `.github/workflows/agent-weekly-report.yml`
     runs it on Mondays and on demand with a read-only token (`actions: read`, `contents: read`),
     no secret and no LLM, and uploads the JSON summary.
+  - CTO -> CISO: after a clean CTO run, the `ci` job of `agent-cto.yml` also starts
+    `agent-ciso.yml` (from `main`) on the agent's draft PR. The PR is looked up by owner-qualified
+    head branch, so a fork's branch of the same name never matches, and must be the single open
+    draft PR by `github-actions[bot]`; otherwise no review starts. The job gains
+    `pull-requests: read` only. The CISO run still waits for the founder's approval.
 
 ### Fixed
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
