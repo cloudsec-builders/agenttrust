@@ -12,7 +12,8 @@ pip install .                                            # Intel Mac: pip instal
 agenttrust --version
 ```
 
-AgentTrust is not published on PyPI yet. Install from the repository.
+AgentTrust is not published on PyPI yet. Install from the repository, or from the signed wheel of the
+GitHub release (see the README).
 
 ## 2. Run the demo (about 10 seconds)
 

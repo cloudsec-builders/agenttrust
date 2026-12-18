@@ -50,6 +50,16 @@ All notable changes to this project are documented here. The format follows
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
   `runuser` no longer passes root's variables (such as `GITHUB_TOKEN` and the LLM key) to the
   service users.
+- `agenttrust demo run`: check 9 (expiry) no longer fails on slow machines. Its test mandate is
+  issued before the proxy starts, and a start slower than the 2-second TTL (stored to the second,
+  so 1 to 2 s of validity) made the first call expire too. The check now waits for the mandate's
+  actual expiry instead of a fixed 2.2 s, and retries with a 5 s, then 15 s TTL if the proxy was
+  not ready in time. What it checks is unchanged: one call allowed before expiry, an `expired`
+  denial after. Its "observed" line now shows the first call's real result instead of always
+  "allowed". Seen with the 0.3.0 wheel on an Intel Mac with Python 3.15: 20/21 checks, twice.
+- README: the release wheel section no longer says the demo needs a clone (the wheel includes it)
+  and gives the Intel Mac `--only-binary cryptography` option, without which `pip` tries to build
+  `cryptography` from source and fails there.
 
 ## [0.3.0] - 2026-12-06
 
