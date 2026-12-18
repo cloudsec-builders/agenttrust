@@ -43,6 +43,7 @@ Status:
   founder, who approves each run (`agent-llm` environment). `main` requires the founder's review.
   - `.github/workflows/agent-cto.yml`: implements an issue and opens a draft pull request.
   - `.github/workflows/agent-ciso.yml`: reviews a pull request and posts one advisory comment. It
-    reads `main`, never a checkout of the pull request's code.
+    reads `main`, never a checkout of the pull request's code. After a clean CTO run, `agent-cto.yml`
+    starts it on the agent's draft PR; that run also waits for the founder's approval.
   - In both, the agent holds no credential: the LLM key stays with a local proxy, the GitHub token
     with the tools host.

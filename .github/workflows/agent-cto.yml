@@ -60,13 +60,15 @@ jobs:
 
   ci:
     # Separate job and token: it can start workflows, the agent's job cannot. Runs only after a
-    # clean agent run (a failed check means the branch may have been removed).
+    # clean agent run (a failed check means the branch may have been removed). Starts CI on the
+    # agent's branch, then the CISO review of its draft PR (which waits for the founder's approval).
     needs: cto
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
       contents: read
+      pull-requests: read  # find the agent's draft PR
     steps:
       - name: Run CI on the agent's branch
         env:
@@ -79,3 +81,19 @@ jobs:
           else
             echo "No branch $BRANCH (the agent opened no PR): nothing to test" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Start the CISO review of the agent's draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: agent/issue-${{ inputs.issue }}-run-${{ github.run_id }}
+        run: |
+          # Owner-qualified head: this repository's branch only, never a fork's branch of the same name.
+          PR=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" \
+            -q '[.[] | select(.draft and .user.login == "github-actions[bot]")]
+                | if length == 1 then .[0].number else empty end')
+          case $PR in
+            ''|*[!0-9]*)
+              echo "No single draft PR by the agent from $BRANCH: no CISO review" >> "$GITHUB_STEP_SUMMARY" ;;
+            *)
+              gh workflow run agent-ciso.yml --repo "$GITHUB_REPOSITORY" --ref main -f pr="$PR"
+              echo "CISO review dispatched on PR #$PR; it waits for the founder's approval" >> "$GITHUB_STEP_SUMMARY" ;;
+          esac

@@ -1,5 +1,6 @@
 name: Agent CISO (live review, Claude Code)
-# Founder-triggered: Claude Code reviews one pull request and posts one advisory comment on it. Its
+# Started by the founder, or by agent-cto.yml after a clean run on the PR its agent opened: Claude
+# Code reviews one pull request and posts one advisory comment on it. Its
 # only route to GitHub is github-ops through AgentTrust (mandate examples/dogfood/ciso-policy.json:
 # read that pull request, comment on it, nothing else). It reads main, never the PR's code as a
 # checkout: the PR is untrusted and this job holds the LLM key. The key lives in the `agent-llm`
