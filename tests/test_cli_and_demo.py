@@ -144,6 +144,41 @@ def test_end_to_end_demo():
     assert run_demo(keep=False, verbose=False) == 0
 
 
+def _demo_with_slow_start(tmp_path, monkeypatch, ttls):
+    """Run the demo with a proxy start slower than the first expiry TTL; return check 9."""
+    import time
+
+    from agenttrust.demo import scenario
+
+    monkeypatch.setattr(scenario, "EXPIRY_TTLS", ttls)
+    issue, client, slow = scenario.issue_mandate, scenario.Demo.client, []
+
+    def issue_mandate(home, policy, ttl):
+        slow.append(ttl == f"{ttls[0]}s")
+        return issue(home, policy, ttl=ttl)
+
+    def slow_client(self, *args, **kwargs):
+        if slow and slow.pop():
+            time.sleep(ttls[0] + 1.2)  # outlasts the shortest mandate
+        return client(self, *args, **kwargs)
+
+    monkeypatch.setattr(scenario, "issue_mandate", issue_mandate)
+    monkeypatch.setattr(scenario.Demo, "client", slow_client)
+    demo = scenario.Demo(tmp_path, verbose=False)
+    demo.run()
+    return next(s for s in demo.steps if s.number == "9")
+
+
+def test_demo_expiry_check_survives_a_slow_proxy_start(tmp_path, monkeypatch):
+    step = _demo_with_slow_start(tmp_path, monkeypatch, (1, 4))
+    assert step.passed and step.observed == "allowed then denied" and "4s TTL" in step.title
+
+
+def test_demo_expiry_check_reports_a_start_it_could_not_outrun(tmp_path, monkeypatch):
+    step = _demo_with_slow_start(tmp_path, monkeypatch, (1,))
+    assert not step.passed and step.observed == "denied then denied"  # never shown as allowed
+
+
 def test_example_policies_are_valid():
     import pathlib
 

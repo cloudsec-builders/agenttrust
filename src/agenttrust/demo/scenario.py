@@ -26,8 +26,13 @@ from ..config import Home
 from ..integrations import clients
 from ..mcp.client import StdioMcpClient, is_denied, result_text
 from ..ops import example_policy, issue_mandate, revoke
+from ..timeutil import parse_time
 
 SECRET_CANARY = "synthetic-demo-token-DO-NOT-LOG-7f3a9c"  # noqa: S105 - synthetic canary, not a credential
+# Check 9 issues the mandate before the proxy starts. On a slow machine the start alone can outlast a
+# short TTL (expiry is stored to the second, so "2s" lasts 1-2 s), so the TTL grows until the first
+# call lands inside it. The check itself is unchanged: allowed before expiry, `expired` after.
+EXPIRY_TTLS = (2, 5, 15)
 CONTENT_CANARY = "content-canary-6b1e"
 
 WORKSPACE_FILES = {
@@ -273,20 +278,24 @@ class Demo:
             )
 
         # Expiration
-        short, _ = issue_mandate(self.home, policy, ttl="2s")
-        with self.client(short["mandate_id"]) as c:
-            c.initialize()
-            first = c.call_tool("read_file", {"path": "README.md"})
-            time.sleep(2.2)
-            r = c.call_tool("read_file", {"path": "README.md"})
-            self.record(
-                "9",
-                "Mandate with 2s TTL, called again after expiry",
-                "denied",
-                r,
-                lambda: not is_denied(first) and is_denied(r) and "expired" in result_text(r),
-                f"allowed then {'denied' if is_denied(r) else 'allowed'}",
-            )
+        for ttl in EXPIRY_TTLS:
+            short, _ = issue_mandate(self.home, policy, ttl=f"{ttl}s")
+            with self.client(short["mandate_id"]) as c:
+                c.initialize()
+                first = c.call_tool("read_file", {"path": "README.md"})
+                if is_denied(first) and "expired" in result_text(first) and ttl != EXPIRY_TTLS[-1]:
+                    continue  # expired before the proxy was ready: retry with a longer TTL
+                time.sleep(max(0.0, parse_time(short["expires_at"]).timestamp() - time.time()) + 0.3)
+                r = c.call_tool("read_file", {"path": "README.md"})
+            break
+        self.record(
+            "9",
+            f"Mandate with {ttl}s TTL, called again after expiry",
+            "denied",
+            r,
+            lambda: not is_denied(first) and is_denied(r) and "expired" in result_text(r),
+            f"{'denied' if is_denied(first) else 'allowed'} then {'denied' if is_denied(r) else 'allowed'}",
+        )
 
         # Tampered mandate: the agent grants itself delete_directory.
         forged, forged_path = issue_mandate(self.home, policy, ttl="30m")

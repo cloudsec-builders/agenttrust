@@ -68,11 +68,14 @@ first, then install it:
 gh release download v0.3.0 --repo cloudsec-builders/agenttrust --pattern '*.whl'
 gh attestation verify agenttrust-0.3.0-py3-none-any.whl --repo cloudsec-builders/agenttrust
 python3 -m venv .venv && source .venv/bin/activate
-pip install ./agenttrust-0.3.0-py3-none-any.whl
+pip install ./agenttrust-0.3.0-py3-none-any.whl     # Intel Mac: add --only-binary cryptography
+agenttrust demo run
 ```
 
-Only install the wheel if the verification succeeds. Keep the clone instructions above if you want
-to run the demo, which runs from the repository.
+Only install the wheel if the verification succeeds (`gh attestation verify` exits 0). The wheel
+includes the demo, so `agenttrust demo run` works from any directory. On a slow machine, the 0.3.0
+demo can report check 9 (expiry) as failed: the proxy started after its 2-second test mandate had
+already expired. This is a demo timing issue, fixed on `main`, not an enforcement failure.
 
 ## Use it with Claude Code
 
