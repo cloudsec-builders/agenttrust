@@ -4,7 +4,7 @@ The agent runtime (Claude Code, Codex, ...) launches ``agenttrust serve`` as
 its MCP server. The proxy launches the real downstream MCP server as a child
 process and relays a *validated subset* of MCP between them.
 
-Supported surface (0.2.1); everything else is refused:
+Supported surface (since 0.2.1); everything else is refused:
 
 * Protocol versions: handshake era 2024-11-05, 2025-03-26, 2025-06-18,
   2025-11-25 (``initialize``); stateless era 2026-07-28 (``server/discover``
@@ -85,7 +85,7 @@ CLIENT_NOTIFICATION_FIELDS: dict[str, set[str]] = {
     "notifications/cancelled": {"requestId", "reason"},
     "notifications/progress": {"progressToken", "progress", "total", "message"},
 }
-# tools/call fields of features that 0.2.1 deliberately does not support.
+# tools/call fields of features that AgentTrust deliberately does not support.
 UNSUPPORTED_CALL_FIELDS = {
     "inputResponses": "multi-round-trip continuation (inputResponses)",
     "requestState": "multi-round-trip continuation (requestState)",
@@ -349,9 +349,7 @@ class McpProxy:
             unsupported = [UNSUPPORTED_CALL_FIELDS[f] for f in sorted(unknown) if f in UNSUPPORTED_CALL_FIELDS]
             other = sorted(f for f in unknown if f not in UNSUPPORTED_CALL_FIELDS)
             parts = unsupported + ([f"unexpected fields {other}"] if other else [])
-            raise RequestRejected(
-                INVALID_PARAMS, "AgentTrust 0.2.1 does not support " + "; ".join(parts) + " in tools/call"
-            )
+            raise RequestRejected(INVALID_PARAMS, "AgentTrust does not support " + "; ".join(parts) + " in tools/call")
         clean: dict[str, Any] = {k: v for k, v in params.items() if k in allowed}
         meta = _sanitize_meta(params.get("_meta"))
         if meta is not None:
@@ -552,7 +550,7 @@ class McpProxy:
             if result_type == "input_required":
                 note = (
                     "the downstream server asked for additional input (input_required). Interactive tool calls "
-                    "are not supported by AgentTrust 0.2.1, so the request was not continued"
+                    "are not supported by AgentTrust, so the request was not continued"
                 )
             else:
                 note = (

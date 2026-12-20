@@ -30,7 +30,7 @@ them is worse than described is still welcome.
 
 ## Status
 
-AgentTrust 0.3.0 is **alpha** software. It addresses part of an independent (Codex) security audit
+AgentTrust 0.3.x is **alpha** software. It addresses part of an independent (Codex) security audit
 (findings AT-01 to AT-10; status per finding in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)), but
 has not had a full independent security review. Do not make it the only control protecting
 production cloud or source-control privileges.

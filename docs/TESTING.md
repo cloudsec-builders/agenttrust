@@ -36,10 +36,11 @@ agenttrust demo run                 # scripted end-to-end demo
 `tests/servers/recorder_server.py` is a stdlib MCP server that records every message it receives.
 The proxy tests use it to assert what did *not* reach the downstream server.
 
-## Current results (main, 0.3.0)
+## Current results (0.3.1)
 
-Run locally on macOS 15.7 (x86_64) with Python 3.15 on 2026-12-06: **328 passed, 1 skipped** (the
-skip is a Linux-only root check). Ruff lint and format are clean, and `agenttrust demo run` passes.
+Run locally on macOS 15.7 (x86_64) with Python 3.15 on 2026-12-20: **383 passed, 5 skipped** (a
+Linux-only root check, and four AWS tests that need `boto3`). Ruff lint and format are clean, and
+`agenttrust demo run` passes 21/21 from the built wheel in a clean environment.
 CI on every pull request runs 12 jobs:
 
 - Linux with Python 3.11 to 3.14;
