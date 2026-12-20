@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- README and `agenttrust demo setup`: the suggested prompt now ends with a change to `src/app.py`, which
+  AgentTrust visibly refuses. It used to ask for a deletion, but the delete tools are hidden from the
+  agent, so it had nothing to call and no refusal to show.
 - Dogfooding: the agent's branch now starts from the commit it read (`BASE_SHA`), not from the current
   `main`. `write_file` sends whole files, so a run that waited days for approval could silently undo
   what `main` had gained since (seen on #65). Without `BASE_SHA`, no branch is created.
