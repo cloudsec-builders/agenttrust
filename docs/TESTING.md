@@ -30,17 +30,17 @@ agenttrust demo run                 # scripted end-to-end demo
 | `tests/test_issuers.py` | Issuer scopes, scope expiry, audience binding, invalid scopes rejected before writing, key-less broker homes |
 | `tests/test_key_leak_check.py` | `tools/agent-run/key_leak_check.py`: removes an LLM key an agent wrote to GitHub, fails on a leak, fails closed on API errors |
 | `tests/test_llm_key_proxy.py` | `tools/agent-run/llm_key_proxy.py`: injects the key and drops client credentials, refuses other paths, chunked or oversized requests, and startup without a key or with a plain-HTTP upstream |
+| `tests/test_weekly_report.py` | `tools/agent-run/weekly_report.py`: totals across runs (including runs without a report), untrusted report content validated, non-HTTPS redirects refused, API errors fail the report |
 | `tests/test_policy_tools.py` | Policy authoring: draft from a tools snapshot, observation mode (unplanned calls logged, hard denials kept, expiry), suggested rules from observed calls |
 | `tests/test_tool_pinning.py` | Tool-definition pinning (rug-pull protection): changed definitions hidden and denied, call before listing denied, `list_changed` needs relisting, malformed digests rejected, CLI snapshot and pin |
 
 `tests/servers/recorder_server.py` is a stdlib MCP server that records every message it receives.
 The proxy tests use it to assert what did *not* reach the downstream server.
 
-## Current results (0.3.1)
+## Current results (main, 0.3.0)
 
-Run locally on macOS 15.7 (x86_64) with Python 3.15 on 2026-12-20: **383 passed, 5 skipped** (a
-Linux-only root check, and four AWS tests that need `boto3`). Ruff lint and format are clean, and
-`agenttrust demo run` passes 21/21 from the built wheel in a clean environment.
+Run locally on macOS 15.7 (x86_64) with Python 3.15 on 2026-12-06: **328 passed, 1 skipped** (the
+skip is a Linux-only root check). Ruff lint and format are clean, and `agenttrust demo run` passes.
 CI on every pull request runs 12 jobs:
 
 - Linux with Python 3.11 to 3.14;
