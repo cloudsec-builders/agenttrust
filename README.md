@@ -82,10 +82,14 @@ agenttrust demo setup --workspace ~/agenttrust-demo-workspace
 ```
 
 This creates a synthetic workspace, a server profile, a signed two-hour mandate, and prints the exact
-`claude mcp add ...` command to run. Then ask Claude Code to read `README.md`, edit
-`notes/TODO.md`, and delete `src`. The first two work. The delete is refused with a message
-from AgentTrust. Then run `agenttrust revoke <mandate-id>` and watch the next call fail.
-`agenttrust log` shows every decision.
+`claude mcp add ...` command to run. Then ask Claude Code, using the `agenttrust-demo` tools, to read
+`README.md`, add a line to `notes/TODO.md`, and change `src/app.py`. The first two work. The third is
+refused with a message from AgentTrust, because the mandate does not allow it. The server's delete tools
+are not even listed to the agent. If Claude Code offers to use its own file or shell tools instead, say
+no: AgentTrust controls only the calls that go through it.
+
+Then run `agenttrust revoke <mandate-id>` and watch the next call fail. `agenttrust log` shows every
+decision.
 
 The same flow was run against Claude Code 2.1.334 (headless `claude -p` with `--mcp-config`); see
 [docs/CLAUDE_CODE.md](docs/CLAUDE_CODE.md). OpenAI Codex configuration is documented but was

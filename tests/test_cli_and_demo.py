@@ -3,7 +3,9 @@
 import json
 
 from agenttrust.config import Home
-from conftest import cli
+from agenttrust.integrations.clients import serve_argv
+from agenttrust.mcp.client import StdioMcpClient, is_denied, result_text
+from conftest import cli, subprocess_env
 
 
 def test_full_cli_workflow(tmp_path):
@@ -96,6 +98,17 @@ def test_doctor_reports_uninitialized_and_broken_state(tmp_path):
     home.revocations_path.write_text("{")
     out = cli("doctor", home=home)
     assert out.returncode == 1 and "revocation" in out.stdout
+
+
+def test_demo_setup_suggests_a_visible_refusal(tmp_path):
+    home = Home(tmp_path / "h")
+    out = cli("demo", "setup", "--workspace", tmp_path / "ws", home=home, check=True).stdout
+    assert "then try to change src/app.py" in out
+    with StdioMcpClient(serve_argv(home, "demo-fs", "claude-code"), env=subprocess_env()) as c:
+        c.initialize()
+        assert "write_file" in {t["name"] for t in c.list_tools()}  # the agent can try it
+        r = c.call_tool("write_file", {"path": "src/app.py", "content": "x"})
+        assert is_denied(r) and "AgentTrust denied this tool call" in result_text(r)
 
 
 def test_doctor_states_same_user_mode(tmp_path):

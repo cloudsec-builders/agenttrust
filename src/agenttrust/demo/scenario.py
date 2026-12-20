@@ -421,7 +421,7 @@ def setup_demo(
     print("   " + clients.codex_add_command(name, argv))
     print(
         f'\n2) In the agent, ask: "Using the {name} tools, read README.md, add a line to notes/TODO.md, '
-        'then try to delete the src directory."'
+        'then try to change src/app.py."'
     )
     print(f"\n3) Revoke and watch the next call fail:  agenttrust --home {home.root} revoke {signed['mandate_id']}")
     print(f"4) Review decisions:                      agenttrust --home {home.root} log")
