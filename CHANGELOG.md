@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
+## [Unreleased]
+
+### Fixed
+- Dogfooding: the agent's branch now starts from the commit it read (`BASE_SHA`), not from the current
+  `main`. `write_file` sends whole files, so a run that waited days for approval could silently undo
+  what `main` had gained since (seen on #65). Without `BASE_SHA`, no branch is created.
+
 ## [0.3.1] - 2026-12-20
 
 Fixes found by installing the 0.3.0 release wheel in a clean environment, and a clearer `doctor`. No
