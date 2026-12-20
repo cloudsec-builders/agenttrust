@@ -1,6 +1,6 @@
 # Threat model
 
-Scope: AgentTrust 0.3.0 (0.2.1 hardening plus broker mode), the local MCP enforcement proxy (`agenttrust serve`), mandate issuance and
+Scope: AgentTrust 0.3.x (0.2.1 hardening plus broker mode), the local MCP enforcement proxy (`agenttrust serve`), mandate issuance and
 verification, local revocation, and the decision log.
 
 > **AgentTrust does not protect capabilities reachable outside its MCP enforcement boundary.**

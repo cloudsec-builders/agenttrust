@@ -4,9 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/)
 (pre-1.0: minor versions may break compatibility).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-20
+
+Fixes found by installing the 0.3.0 release wheel in a clean environment, and a clearer `doctor`. No
+change to what is allowed or denied, to mandates, policies or the decision log. The "Dogfooding"
+entries are repository tooling and are not part of the wheel.
 
 ### Added
+- `agenttrust doctor` states the security mode. In a `serve` home it warns that any process running as
+  the same OS user can read the issuer key and use tools without AgentTrust (the exit code is
+  unchanged). In a broker home it reports the agent mappings and fails if the home holds an issuer
+  private key, or if an agent is mapped to the home's owner or to root.
 - **Dogfooding (live agent run):**
   - `.github/workflows/agent-cto.yml`: founder-triggered live run of Claude Code as the CTO agent.
     Its only route to GitHub is `github-ops` through AgentTrust, under the task mandate
@@ -45,10 +53,6 @@ All notable changes to this project are documented here. The format follows
     head branch, so a fork's branch of the same name never matches, and must be the single open
     draft PR by `github-actions[bot]`; otherwise no review starts. The job gains
     `pull-requests: read` only. The CISO run still waits for the founder's approval.
-- `agenttrust doctor` states the security mode. In a `serve` home it warns that any process running as
-  the same OS user can read the issuer key and use tools without AgentTrust (the exit code is
-  unchanged). In a broker home it reports the agent mappings and fails if the home holds an issuer
-  private key, or if an agent is mapped to the home's owner or to root.
 
 ### Fixed
 - `agenttrust doctor` no longer fails on every broker and tools host home because of the missing
@@ -56,6 +60,8 @@ All notable changes to this project are documented here. The format follows
 - A `broker.toml` whose `clients` is not a list of tables (for example `[clients]` instead of
   `[[clients]]`) is reported as a configuration error instead of a traceback. The broker refused to
   start before and still does.
+- Proxy messages that refuse an unsupported MCP feature no longer say "AgentTrust 0.2.1": that version was
+  hardcoded and wrong in 0.3.0.
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
   `runuser` no longer passes root's variables (such as `GITHUB_TOKEN` and the LLM key) to the
   service users.
