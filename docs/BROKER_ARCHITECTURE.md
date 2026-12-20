@@ -116,9 +116,13 @@ The broker protects only capabilities whose access requires something the agent 
 | Network services without authentication | Only with egress filtering | Per-user egress rules (Linux, validated) or the agent runtime's network sandbox. |
 | Anything reachable through another MCP server or tool the agent has | No | Out of scope. The broker can only report which MCP servers are registered through it. |
 
-`agenttrust doctor` will check and report these conditions:
+`agenttrust doctor` states the security mode (same OS user, or broker). On a broker home it fails if
+the home holds an issuer private key, or if an agent is mapped to the home's owner or to root.
 
-- the agent user can read the state directory;
+Planned, not checked yet:
+
+- the agent user can read the state directory through group or ACL permissions (`doctor` only warns
+  when the home's mode is wider than 0700);
 - the agent user is admin or has passwordless sudo;
 - credentials are present in the agent's environment;
 - the downstream server is registered directly in the client.
@@ -383,7 +387,7 @@ Validated by `tools/boundary-checks/broker_isolation.sh`, now with five users (a
 | B5 Operation identity and budgets | Operation id in `_meta`, idempotency keys, `max_calls` | Duplicate key rejected, budget exhausted, crash consumes budget |
 | B6 macOS — **done** (validated on a GitHub macOS runner) | launchd daemon, service user, `LOCAL_PEERCRED`; validation steps M1 (user isolation) and M2 (`pf` user egress) | Same boundary tests as B1 on macOS; claims withheld for anything not validated |
 | B7 Optional MRTR | Broker-held continuation state for form-mode elicitation | Forged, replayed and cross-call handles rejected; sampling still refused |
-| B8 `doctor` isolation report | Checks from AT-01 | Each condition produces a FAIL with remediation |
+| B8 `doctor` isolation report — **partial** (security mode, agent mapped to the home's owner or root) | Checks from AT-01 | Each condition produces a FAIL with remediation |
 
 Each milestone ships only with its boundary tests passing on the platform it claims.
 

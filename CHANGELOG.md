@@ -45,8 +45,17 @@ All notable changes to this project are documented here. The format follows
     head branch, so a fork's branch of the same name never matches, and must be the single open
     draft PR by `github-actions[bot]`; otherwise no review starts. The job gains
     `pull-requests: read` only. The CISO run still waits for the founder's approval.
+- `agenttrust doctor` states the security mode. In a `serve` home it warns that any process running as
+  the same OS user can read the issuer key and use tools without AgentTrust (the exit code is
+  unchanged). In a broker home it reports the agent mappings and fails if the home holds an issuer
+  private key, or if an agent is mapped to the home's owner or to root.
 
 ### Fixed
+- `agenttrust doctor` no longer fails on every broker and tools host home because of the missing
+  issuer key: those homes are key-less by design.
+- A `broker.toml` whose `clients` is not a list of tables (for example `[clients]` instead of
+  `[[clients]]`) is reported as a configuration error instead of a traceback. The broker refused to
+  start before and still does.
 - `tools/agent-run/run_offline.sh`: user switches now run in a clean environment (`env -i`), so
   `runuser` no longer passes root's variables (such as `GITHUB_TOKEN` and the LLM key) to the
   service users.

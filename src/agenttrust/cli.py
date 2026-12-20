@@ -537,6 +537,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if home.private_key_path.exists():
             kmode = stat.S_IMODE(home.private_key_path.stat().st_mode)
             report("OK" if kmode & 0o077 == 0 else "FAIL", f"issuer key permissions {oct(kmode)} (expected 0o600)")
+    has_grants = (home.root / "broker.toml").exists()
+    isolated = has_grants or (home.root / "no_issuer_key").exists()
+    if not isolated:
+        report(
+            "WARN",
+            "security mode: same OS user (serve). Any process running as this user, including an agent with a "
+            "shell, can read this home and its issuer key and use tools without AgentTrust; only MCP tool calls "
+            "routed through AgentTrust are checked. For an OS-user boundary, use broker mode "
+            "(docs/BROKER_ARCHITECTURE.md)",
+        )
+    elif home.private_key_path.exists():
+        report("FAIL", f"security mode: broker, but {home.private_key_path} exists; keep issuer keys off the broker")
+    else:
+        report("OK", "security mode: broker (broker or tools host home); no issuer key in this home, as expected")
+    if has_grants:
+        from .broker import load_grants
+
+        try:
+            grants = load_grants(home)
+            report("OK", f"broker.toml: {len(grants)} agent mapping(s)")
+            for g in grants:
+                if g.uid in (0, home.root.stat().st_uid):
+                    report(
+                        "FAIL",
+                        f"agent {g.agent!r} is mapped to uid {g.uid}, which can read and change this home; "
+                        "run the agent as its own OS user and map that uid",
+                    )
+        except AgentTrustError as exc:
+            report("FAIL", str(exc))
+    elif isolated:
+        # The tools host home looks the same as a broker home that was never mapped.
+        report("WARN", "no broker.toml: normal for the tools host home, but a broker does not start without it")
     cwd = pathlib.Path.cwd().resolve()
     if cwd == home.root or home.root in cwd.parents or cwd in home.root.parents:
         report(
@@ -551,12 +583,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         report("FAIL", str(exc))
         return EXIT_ERROR
     try:
-        key = IssuerKey.load(home.private_key_path)
         trusted = load_trusted_keys(home.trusted_keys_dir)
-        report(
-            "OK" if key.key_id in trusted else "WARN",
-            f"issuer key {key.key_id}" + ("" if key.key_id in trusted else " is not in trusted_keys/"),
-        )
+        if not isolated:
+            key = IssuerKey.load(home.private_key_path)
+            report(
+                "OK" if key.key_id in trusted else "WARN",
+                f"issuer key {key.key_id}" + ("" if key.key_id in trusted else " is not in trusted_keys/"),
+            )
         report("OK", f"{len(trusted)} trusted key(s)")
     except AgentTrustError as exc:
         report("FAIL", str(exc))
