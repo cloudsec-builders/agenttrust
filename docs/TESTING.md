@@ -30,6 +30,7 @@ agenttrust demo run                 # scripted end-to-end demo
 | `tests/test_issuers.py` | Issuer scopes, scope expiry, audience binding, invalid scopes rejected before writing, key-less broker homes |
 | `tests/test_key_leak_check.py` | `tools/agent-run/key_leak_check.py`: removes an LLM key an agent wrote to GitHub, fails on a leak, fails closed on API errors |
 | `tests/test_llm_key_proxy.py` | `tools/agent-run/llm_key_proxy.py`: injects the key and drops client credentials, refuses other paths, chunked or oversized requests, and startup without a key or with a plain-HTTP upstream |
+| `tests/test_weekly_report.py` | `tools/agent-run/weekly_report.py`: totals across runs (including runs without a report), untrusted report content validated, non-HTTPS redirects refused, API errors fail the report |
 | `tests/test_policy_tools.py` | Policy authoring: draft from a tools snapshot, observation mode (unplanned calls logged, hard denials kept, expiry), suggested rules from observed calls |
 | `tests/test_tool_pinning.py` | Tool-definition pinning (rug-pull protection): changed definitions hidden and denied, call before listing denied, `list_changed` needs relisting, malformed digests rejected, CLI snapshot and pin |
 
