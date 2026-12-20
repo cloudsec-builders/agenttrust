@@ -64,7 +64,7 @@ For MCP tool calls that pass through `agenttrust serve`:
 | Version | Supported |
 |---|---|
 | 0.3.x (main) | yes |
-| 0.2.1 | no (upgrade to 0.3.0) |
+| 0.2.1 | no (upgrade to 0.3.1) |
 | 0.2.0 | no (upgrade to 0.2.1: fixes AT-03, AT-04, AT-05, AT-10) |
 | 0.1.x | no (upgrade; the version 1 checker remains available in 0.2) |
 

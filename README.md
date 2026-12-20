@@ -2,7 +2,7 @@
 
 **Signed, time-boxed, revocable permissions for AI agent tool calls, enforced by a local MCP proxy.**
 
-By CloudSec Builders. Status: **alpha (0.3.0, [GitHub release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.0); not on PyPI)**. Free, local, MIT-licensed. No account, no hosted
+By CloudSec Builders. Status: **alpha (0.3.1, [GitHub release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.1); not on PyPI)**. Free, local, MIT-licensed. No account, no hosted
 service, no telemetry, no AI model in the decision path.
 
 AI coding agents (Claude Code, Codex, ...) call tools through the Model Context Protocol (MCP).
@@ -58,24 +58,22 @@ agent would. It checks 21 behaviors, including:
 > **Intel Mac note:** recent `cryptography` releases ship no x86_64 macOS wheel and try to compile
 > Rust. Use `pip install --only-binary cryptography .` to pick the newest prebuilt wheel.
 
-### Alternative: install the v0.3.0 release wheel
+### Alternative: install the v0.3.1 release wheel
 
 AgentTrust is published as a GitHub release, not on PyPI. Download the wheel from the
-[v0.3.0 release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.0), verify it
+[v0.3.1 release](https://github.com/cloudsec-builders/agenttrust/releases/tag/v0.3.1), verify it
 first, then install it:
 
 ```bash
-gh release download v0.3.0 --repo cloudsec-builders/agenttrust --pattern '*.whl'
-gh attestation verify agenttrust-0.3.0-py3-none-any.whl --repo cloudsec-builders/agenttrust
+gh release download v0.3.1 --repo cloudsec-builders/agenttrust --pattern '*.whl'
+gh attestation verify agenttrust-0.3.1-py3-none-any.whl --repo cloudsec-builders/agenttrust
 python3 -m venv .venv && source .venv/bin/activate
-pip install ./agenttrust-0.3.0-py3-none-any.whl     # Intel Mac: add --only-binary cryptography
+pip install ./agenttrust-0.3.1-py3-none-any.whl     # Intel Mac: add --only-binary cryptography
 agenttrust demo run
 ```
 
 Only install the wheel if the verification succeeds (`gh attestation verify` exits 0). The wheel
-includes the demo, so `agenttrust demo run` works from any directory. On a slow machine, the 0.3.0
-demo can report check 9 (expiry) as failed: the proxy started after its 2-second test mandate had
-already expired. This is a demo timing issue, fixed on `main`, not an enforcement failure.
+includes the demo, so `agenttrust demo run` works from any directory.
 
 ## Use it with Claude Code
 
