@@ -98,8 +98,11 @@ def load_revokers(home: Home) -> set[int]:
 
 def load_grants(home: Home) -> list[ClientGrant]:
     doc = _broker_doc(home)
+    clients = doc.get("clients", [])
+    if not isinstance(clients, list) or not all(isinstance(c, dict) for c in clients):
+        raise ConfigError("broker.toml clients must be [[clients]] tables")
     grants = []
-    for i, c in enumerate(doc.get("clients", [])):
+    for i, c in enumerate(clients):
         uid, agent, servers = c.get("uid"), c.get("agent"), c.get("servers")
         if not (
             isinstance(uid, int)

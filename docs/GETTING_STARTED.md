@@ -142,6 +142,11 @@ agenttrust doctor
 `doctor` checks Python, `cryptography`, home and key permissions, config parsing, trust store,
 revocation state, the log chain, server commands, and the signature and state of every mandate.
 
+It also states the security mode. After this guide, that line is a warning: with `serve`, AgentTrust
+and the agent run as the same OS user, so an agent with a shell can read the issuer key and use tools
+without AgentTrust. "Healthy." means the setup works, not that the agent is isolated. For an OS-user
+boundary, use [broker mode](BROKER_ARCHITECTURE.md).
+
 | Symptom | Cause / fix |
 |---|---|
 | MCP server shows as failed in the client | Run the `serve` command from `mcp-config` by hand. Its stderr explains: no active mandate, signature invalid, unknown server profile, agent mismatch. Check `agenttrust log` for `serve_refused`. |

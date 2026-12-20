@@ -98,6 +98,47 @@ def test_doctor_reports_uninitialized_and_broken_state(tmp_path):
     assert out.returncode == 1 and "revocation" in out.stdout
 
 
+def test_doctor_states_same_user_mode(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    out = cli("doctor", home=home, check=True).stdout
+    assert "[WARN] security mode: same OS user (serve)" in out and "Healthy." in out
+
+
+def test_doctor_on_broker_homes(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", "--no-issuer-key", home=home, check=True)
+    grants = home.root / "broker.toml"
+    owner = home.root.stat().st_uid
+
+    # Tools host home: key-less, never has a broker.toml.
+    out = cli("doctor", home=home, check=True).stdout
+    assert "[OK  ] security mode: broker" in out and "[WARN] no broker.toml" in out
+
+    def mapped(uid):
+        grants.write_text(f'[[clients]]\nuid = {uid}\nagent = "a"\nservers = ["s"]\n')
+        return cli("doctor", home=home)
+
+    ok = mapped(owner + 1)
+    assert ok.returncode == 0 and "1 agent mapping(s)" in ok.stdout, ok.stdout
+    for uid in {owner, 0}:
+        bad = mapped(uid)
+        assert bad.returncode == 1 and f"[FAIL] agent 'a' is mapped to uid {uid}" in bad.stdout, bad.stdout
+
+    for broken in ("[[clients", "[clients]\nuid = 1\n", "[[clients]]\nuid = 1\n"):
+        grants.write_text(broken)
+        out = cli("doctor", home=home)
+        assert out.returncode == 1 and "broker.toml" in out.stdout and "Traceback" not in out.stderr, out.stderr
+
+
+def test_doctor_fails_on_an_issuer_key_in_a_broker_home(tmp_path):
+    home = Home(tmp_path / "h")
+    cli("init", home=home, check=True)
+    (home.root / "no_issuer_key").touch()
+    out = cli("doctor", home=home)
+    assert out.returncode == 1 and "[FAIL] security mode: broker, but" in out.stdout
+
+
 def test_issue_rejects_bad_policy_and_ttl(tmp_path):
     home = Home(tmp_path / "h")
     cli("init", home=home, check=True)
