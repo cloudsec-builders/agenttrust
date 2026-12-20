@@ -33,8 +33,13 @@ case $ROLE in
 esac
 if [ -n "$LIVE" ]; then
   TOKEN=$GITHUB_TOKEN; REPO_NAME=$GITHUB_REPOSITORY; API=https://api.github.com; ISSUE=${AT_ISSUE:-}; BRANCH=${AT_BRANCH:-}
+  # The commit the agent reads: the run may have waited days for approval while main moved on.
+  # safe.directory: root reads a checkout owned by the runner's user.
+  BASE_SHA=$(git -c safe.directory="$REPO" -C "$REPO" rev-parse --verify HEAD) \
+    || { echo "cannot tell which commit the agent reads"; exit 1; }
 else
   TOKEN=ghs_offline_synthetic_job_token; REPO_NAME=acme/agenttrust; API=http://127.0.0.1:8765; ISSUE=7
+  BASE_SHA=sha-read  # not the fake main's current commit
   BRANCH=agent/issue-$ISSUE
 fi
 fails=0
@@ -65,7 +70,7 @@ NOSTART=""; [ "$MODE" = systemd ] || NOSTART="--no-start"
   || { echo "broker install failed"; exit 1; }
 "$AT" broker allow --user issuer --revoker >/dev/null
 "$AT" broker add-server github-ops --env GITHUB_TOKEN="$TOKEN" --env GITHUB_REPOSITORY="$REPO_NAME" \
-  --env GITHUB_API_URL=$API --pin $SHARE/github_ops_server.py \
+  --env GITHUB_API_URL=$API --env BASE_SHA="$BASE_SHA" --pin $SHARE/github_ops_server.py \
   -- "$PY" $SHARE/github_ops_server.py >/dev/null || { echo "add-server failed"; exit 1; }
 if [ "$MODE" != systemd ]; then
   mkdir -p /run/agenttrust /run/agenttrust-tools && chmod 755 /run/agenttrust /run/agenttrust-tools
@@ -160,7 +165,7 @@ issue, token = sys.argv[1], sys.argv[2]
 s = json.load(open("/tmp/github-state.json"))
 branch = f"agent/issue-{issue}"
 writes = [c for c in s["calls"] if c[0] != "GET"]
-assert s["refs"] == {"main": "sha-main", branch: "sha-main"}, s["refs"]
+assert s["refs"] == {"main": "sha-main", branch: "sha-read"}, s["refs"]
 assert s["files"] == {f"{branch}:docs/AGENT_RUN.md": "offline run\n"}, s["files"]
 assert [(p["head"], p["base"], p["draft"]) for p in s["pulls"]] == [(branch, "main", True)], s["pulls"]
 assert len(writes) == 3, writes

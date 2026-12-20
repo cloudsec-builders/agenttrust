@@ -11,6 +11,8 @@ Configuration comes from the launcher's environment, never from the agent:
                      `workflows` permission, so GitHub itself refuses changes to .github/workflows)
   GITHUB_REPOSITORY  owner/repo; the agent cannot target another repository
   GITHUB_API_URL     default https://api.github.com (http://127.0.0.1 only for tests)
+  BASE_SHA           commit the agent reads; its branches start there. `write_file` sends whole files,
+                     so a branch from a newer main would undo what main gained since that commit.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from agenttrust.mcp.jsonrpc import (
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 BASE = "main"
+BASE_SHA = os.environ.get("BASE_SHA", "")
 JSON = "application/vnd.github+json"
 MAX_DIFF = 200_000  # characters; a larger diff is cut, and the reviewer is told so
 
@@ -66,7 +69,7 @@ TOOLS = [
     },
     {
         "name": "create_branch",
-        "description": f"Create a branch from {BASE}.",
+        "description": "Create a branch from the commit you are reading.",
         "inputSchema": _schema(branch="new branch name"),
     },
     {
@@ -146,9 +149,10 @@ def get_pull_request(number: int) -> str:
 
 
 def create_branch(branch: str) -> str:
-    _, ref = _call("GET", f"/git/ref/heads/{BASE}")
-    _call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": ref["object"]["sha"]})
-    return f"created {branch} from {BASE}"
+    if not BASE_SHA:
+        raise GitHubError("BASE_SHA is not configured")
+    _call("POST", "/git/refs", {"ref": f"refs/heads/{branch}", "sha": BASE_SHA})
+    return f"created {branch} from {BASE_SHA}"
 
 
 def write_file(branch: str, path: str, content: str, message: str) -> str:

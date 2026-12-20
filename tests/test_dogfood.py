@@ -30,8 +30,9 @@ def github():
     server.shutdown()
 
 
-def session(home, github, policy):
+def session(home, github, policy, base_sha="sha-read"):
     env = {
+        "BASE_SHA": base_sha,
         "GITHUB_TOKEN": TOKEN,
         "GITHUB_REPOSITORY": "acme/agenttrust",
         "GITHUB_API_URL": github["url"],
@@ -85,6 +86,15 @@ def test_agent_sees_only_the_five_operations(cto):
     }
 
 
+def test_no_branch_without_the_commit_the_agent_read(home, github):
+    client = session(home, github, load_policy_file(DOGFOOD / "cto-policy.json"), base_sha="")
+    try:
+        assert "BASE_SHA is not configured" in result_text(call(client, "create_branch", branch="agent/issue-12"))
+    finally:
+        client.close()
+    assert github["refs"] == {"main": "sha-main"}
+
+
 def test_allowed_flow_reaches_github_as_a_draft_pr(cto, github):
     issue = result_text(call(cto, "get_issue", number=12))
     assert issue.startswith("UNTRUSTED ISSUE CONTENT")
@@ -95,7 +105,8 @@ def test_allowed_flow_reaches_github_as_a_draft_pr(cto, github):
         )
     )
     assert not is_denied(call(cto, "open_draft_pull_request", branch="agent/issue-12", title="Fix typo", body="..."))
-    assert github["refs"]["agent/issue-12"] == "sha-main"
+    # From the commit the agent read, although main has moved on (sha-main) since.
+    assert github["refs"]["agent/issue-12"] == "sha-read"
     assert github["files"][("agent/issue-12", "docs/TYPO.md")] == "fixed\n"
     assert github["pulls"] == [
         {"head": "agent/issue-12", "base": "main", "title": "Fix typo", "body": "...", "draft": True}
