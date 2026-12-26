@@ -32,7 +32,10 @@ Tested end to end, offline:
 - `tests/test_dogfood.py` runs through the proxy against a fake GitHub API.
 - `tools/agent-run/run_offline.sh` (CI job `agent-harness`, under systemd) runs the full workflow:
   - it installs the broker and tools host on a fresh runner, and the agent gets its own OS user;
-  - a separate issuer signs the task mandate (the founder, in live runs) and submits it to the broker;
+  - a separate `issuer` OS user, created on the runner for this run, generates its own key, signs
+    the task mandate and submits it to the broker. Live runs do the same: the founder does not sign
+    the mandate. His authority is the approval of the run (`agent-llm` environment) and the policy
+    templates on `main`, which change only through his review (CODEOWNERS);
   - a scripted agent makes the calls a real agent would make;
   - the job checks that only the mandate's three writes reached GitHub (branch, file, draft PR), all
     with the job token, and that every decision, allowed or denied, is in the verified decision log.
@@ -47,3 +50,9 @@ Status:
     starts it on the agent's draft PR; that run also waits for the founder's approval.
   - In both, the agent holds no credential: the LLM key stays with a local proxy, the GitHub token
     with the tools host.
+  - The task mandate is signed on the runner by a key generated for the run (see above), so the
+    signature shows that this run issued it, not who approved it.
+  - The full decision log lives on the ephemeral runner and is deleted with it. The job log keeps
+    its last 40 entries (allowed, denied, forwarded, outcome), the job summary the allowed and denied
+    ones, and the `agent-report-*` artifact the counts, denial reasons and log verification result,
+    for the repository's log and artifact retention period.
