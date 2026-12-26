@@ -1,8 +1,9 @@
 #!/bin/sh
 # Offline run of CloudSec Builders' internal agent workflow ("CTO implements an issue").
 # Same setup as a live run, with a fake GitHub API and a scripted agent instead of an LLM:
-#   broker + tools host (`broker install`), github-ops behind AgentTrust, a separate issuer who signs
-#   the task mandate (in live runs: the founder), the agent working only through `agenttrust connect`.
+#   broker + tools host (`broker install`), github-ops behind AgentTrust, a separate issuer user who
+#   signs the task mandate with a key generated on the runner (live runs too: the founder approves the
+#   run, he does not sign), the agent working only through `agenttrust connect`.
 # Needs root and Linux; package installed at $AT. AT_MODE=plain (container) or systemd (CI runner).
 # Synthetic data only. Exits 1 if any check fails.
 # AT_LIVE=1: real GitHub instead of the fake one. Needs GITHUB_TOKEN, GITHUB_REPOSITORY, AT_ISSUE
@@ -80,7 +81,7 @@ if [ "$MODE" != systemd ]; then
 fi
 wait_for $TSOCK && wait_for $SOCK || { echo "services did not start"; exit 1; }
 
-# The issuer (the founder in live runs) signs the task mandate in their own account and submits it.
+# The issuer user signs the task mandate with a key generated here, for this run, and submits it.
 as issuer "$AT" init --principal human:issuer >/dev/null
 install -o agenttrust -m 644 ~issuer/.agenttrust/keys/issuer_ed25519.pub /tmp/issuer.pub
 as agenttrust "$AT" --home $H issuer trust /tmp/issuer.pub --principal human:issuer \
